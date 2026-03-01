@@ -1,155 +1,118 @@
-import { useState, useCallback } from 'react'
+// ── App — Layout shell ──────────────────────────────────────────────────────────
+// Renders the top-level Chrome: wallet bar + nav.
+// Child routes render inside <Outlet />.
+// No direct contract calls here — wallet state only for the connection bar.
+
+import { Outlet, NavLink } from 'react-router-dom'
 import { useWallet } from '@/web3/useWallet'
-import { useContracts } from '@/web3/useContracts'
 import logger from '@/logger'
 
-const log = logger.withContext('HealthCheck')
+const log = logger.withContext('App')
 
-// ── ElectionState enum mirrors the Solidity enum ────────────────────────────
-const ELECTION_STATE: Record<number, string> = {
-  0: 'Created',
-  1: 'Active',
-  2: 'Finalized',
-}
-
-// ── Tiny helper ──────────────────────────────────────────────────────────────
 function truncate(addr: string) {
   return `${addr.slice(0, 6)}…${addr.slice(-4)}`
 }
 
-// ── Health-check panel ───────────────────────────────────────────────────────
-function HealthCheck() {
-  const { electionManager } = useContracts()
-  const [electionId, setElectionId] = useState('1')
-  const [result, setResult] = useState<string | null>(null)
-  const [error, setError] = useState<string | null>(null)
-  const [loading, setLoading] = useState(false)
+const NAV_LINK_BASE =
+  'px-3 py-1.5 rounded-md text-sm font-medium transition'
+const NAV_LINK_ACTIVE =
+  'bg-zinc-700 text-white'
+const NAV_LINK_INACTIVE =
+  'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800'
 
-  const run = useCallback(async () => {
-    setLoading(true)
-    setResult(null)
-    setError(null)
-    log.info(`Calling getElectionState`, { electionId })
-    try {
-      const raw: bigint = await electionManager.getElectionState(BigInt(electionId))
-      const label = ELECTION_STATE[Number(raw)] ?? `Unknown (${raw})`
-      const message = `Election #${electionId} state: ${label} (raw=${raw})`
-      log.success('getElectionState responded', { electionId, label, raw: raw.toString() })
-      setResult(message)
-    } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : String(err)
-      log.error('getElectionState failed', { electionId, error: message })
-      setError(message)
-    } finally {
-      setLoading(false)
-    }
-  }, [electionManager, electionId])
-
-  return (
-    <div className="rounded-xl border border-zinc-700 bg-zinc-800 p-6 space-y-4">
-      <h2 className="text-lg font-semibold text-white">Health Check</h2>
-      <p className="text-sm text-zinc-400">
-        Calls <code className="text-sky-400">ElectionManager.getElectionState(id)</code> — read-only.
-      </p>
-
-      <div className="flex items-center gap-3">
-        <label className="text-sm text-zinc-300 whitespace-nowrap">Election ID</label>
-        <input
-          type="number"
-          min={0}
-          value={electionId}
-          onChange={(e) => setElectionId(e.target.value)}
-          className="w-24 rounded-lg border border-zinc-600 bg-zinc-900 px-3 py-1.5 text-sm text-white focus:outline-none focus:ring-2 focus:ring-sky-500"
-        />
-        <button
-          onClick={run}
-          disabled={loading}
-          className="rounded-lg bg-sky-600 px-4 py-1.5 text-sm font-medium text-white transition hover:bg-sky-500 disabled:opacity-50"
-        >
-          {loading ? 'Calling…' : 'Call'}
-        </button>
-      </div>
-
-      {result && (
-        <p className="rounded-lg bg-emerald-900/40 border border-emerald-700 px-4 py-2 text-sm text-emerald-300">
-          ✓ {result}
-        </p>
-      )}
-      {error && (
-        <p className="rounded-lg bg-red-900/40 border border-red-700 px-4 py-2 text-sm text-red-300 break-all">
-          ✗ {error}
-        </p>
-      )}
-    </div>
-  )
-}
-
-// ── Root ─────────────────────────────────────────────────────────────────────
+// ── Layout shell ─────────────────────────────────────────────────────────────
 export default function App() {
   const { account, chainId, isConnecting, error, connect, disconnect } = useWallet()
   const connected = !!account
 
+  log.info('App shell rendered', { connected, chainId })
+
   return (
-    <div className="min-h-screen bg-zinc-950 text-zinc-100 flex flex-col items-center py-16 px-4">
-      <div className="w-full max-w-lg space-y-6">
+    <div className="min-h-screen bg-zinc-950 text-zinc-100 flex flex-col">
 
-        {/* ── Header ── */}
-        <div className="text-center">
-          <h1 className="text-3xl font-bold tracking-tight">🗳 Voting System</h1>
-          <p className="mt-1 text-sm text-zinc-400">Web3 foundation layer</p>
-        </div>
+      {/* ── Top nav bar ── */}
+      <header className="sticky top-0 z-10 border-b border-zinc-800 bg-zinc-950/80 backdrop-blur-sm">
+        <div className="mx-auto flex max-w-5xl items-center justify-between gap-4 px-4 py-3">
 
-        {/* ── Wallet card ── */}
-        <div className="rounded-xl border border-zinc-700 bg-zinc-800 p-6 space-y-4">
-          <h2 className="text-lg font-semibold text-white">Wallet</h2>
+          {/* Brand */}
+          <div className="flex items-center gap-2">
+            <span className="text-lg font-bold tracking-tight">🗳 VotingSystem</span>
+            <span className="text-xs text-zinc-500 font-mono">
+              {import.meta.env.VITE_NETWORK ?? 'local'}
+            </span>
+          </div>
 
-          {connected ? (
-            <div className="space-y-2">
-              <div className="flex items-center justify-between text-sm">
-                <span className="text-zinc-400">Address</span>
-                <span
-                  title={account}
-                  className="font-mono text-emerald-400 cursor-default"
-                >
-                  {truncate(account)}
-                </span>
-              </div>
-              <div className="flex items-center justify-between text-sm">
-                <span className="text-zinc-400">Chain ID</span>
-                <span className="font-mono text-sky-400">{chainId}</span>
-              </div>
-              <button
-                onClick={disconnect}
-                className="mt-2 w-full rounded-lg border border-zinc-600 px-4 py-2 text-sm font-medium text-zinc-300 transition hover:border-zinc-400 hover:text-white"
-              >
-                Disconnect (clear state)
-              </button>
-            </div>
-          ) : (
-            <button
-              onClick={connect}
-              disabled={isConnecting}
-              className="w-full rounded-lg bg-sky-600 px-4 py-2.5 font-semibold text-white transition hover:bg-sky-500 disabled:opacity-50"
+          {/* Nav links */}
+          <nav className="flex items-center gap-1">
+            <NavLink
+              to="/"
+              end
+              className={({ isActive }) =>
+                `${NAV_LINK_BASE} ${isActive ? NAV_LINK_ACTIVE : NAV_LINK_INACTIVE}`
+              }
             >
-              {isConnecting ? 'Connecting…' : 'Connect Wallet'}
-            </button>
-          )}
+              Elections
+            </NavLink>
+            <NavLink
+              to="/admin"
+              className={({ isActive }) =>
+                `${NAV_LINK_BASE} ${isActive ? NAV_LINK_ACTIVE : NAV_LINK_INACTIVE}`
+              }
+            >
+              Admin
+            </NavLink>
+          </nav>
 
-          {error && (
-            <p className="rounded-lg bg-red-900/40 border border-red-700 px-4 py-2 text-sm text-red-300">
-              {error}
-            </p>
-          )}
+          {/* Wallet section */}
+          <div className="flex items-center gap-3">
+            {connected ? (
+              <>
+                <div className="hidden sm:flex items-center gap-2 text-xs">
+                  <span
+                    title={account}
+                    className="font-mono text-emerald-400 cursor-default"
+                  >
+                    {truncate(account)}
+                  </span>
+                  <span className="text-zinc-600">·</span>
+                  <span className="font-mono text-sky-400">{chainId}</span>
+                </div>
+                <button
+                  onClick={disconnect}
+                  className="rounded-md border border-zinc-700 px-3 py-1 text-xs text-zinc-400 transition hover:border-zinc-500 hover:text-zinc-200"
+                >
+                  Disconnect
+                </button>
+              </>
+            ) : (
+              <button
+                onClick={connect}
+                disabled={isConnecting}
+                className="rounded-md bg-sky-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-sky-500 disabled:opacity-50"
+              >
+                {isConnecting ? 'Connecting…' : 'Connect Wallet'}
+              </button>
+            )}
+          </div>
         </div>
 
-        {/* ── Health check ── */}
-        <HealthCheck />
+        {/* Wallet error banner */}
+        {error && (
+          <div className="border-t border-red-800 bg-red-900/30 px-4 py-2 text-xs text-red-300">
+            {error}
+          </div>
+        )}
+      </header>
 
-        {/* ── Network indicator ── */}
-        <p className="text-center text-xs text-zinc-600">
-          Network: <span className="text-zinc-400">{import.meta.env.VITE_NETWORK ?? 'local'}</span>
-        </p>
-      </div>
+      {/* ── Page content (child routes) ── */}
+      <main className="mx-auto w-full max-w-5xl flex-1 px-4 py-8">
+        <Outlet />
+      </main>
+
+      {/* ── Footer ── */}
+      <footer className="border-t border-zinc-900 py-4 text-center text-xs text-zinc-700">
+        Voting System · On-chain · Read-only view
+      </footer>
     </div>
   )
 }

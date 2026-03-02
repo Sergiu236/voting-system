@@ -9,6 +9,7 @@ export interface ContractAddresses {
   CandidateRegistry: string | undefined
   ResultAggregator: string | undefined
   VoterRegistry: string | undefined
+  RbacProxy: string | undefined
 }
 
 const addressMap: Record<NetworkName, ContractAddresses> = {
@@ -17,12 +18,14 @@ const addressMap: Record<NetworkName, ContractAddresses> = {
     CandidateRegistry:   import.meta.env.VITE_LOCAL_CANDIDATE_REGISTRY    || undefined,
     ResultAggregator:    import.meta.env.VITE_LOCAL_RESULT_AGGREGATOR     || undefined,
     VoterRegistry:       import.meta.env.VITE_LOCAL_VOTER_REGISTRY        || undefined,
+    RbacProxy:           import.meta.env.VITE_LOCAL_RBAC_PROXY             || undefined,
   },
   private: {
     ElectionManager:     import.meta.env.VITE_PRIVATE_ELECTION_MANAGER     || undefined,
     CandidateRegistry:   import.meta.env.VITE_PRIVATE_CANDIDATE_REGISTRY    || undefined,
     ResultAggregator:    import.meta.env.VITE_PRIVATE_RESULT_AGGREGATOR     || undefined,
     VoterRegistry:       import.meta.env.VITE_PRIVATE_VOTER_REGISTRY        || undefined,
+    RbacProxy:           import.meta.env.VITE_PRIVATE_RBAC_PROXY            || undefined,
   },
 }
 

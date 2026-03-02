@@ -13,11 +13,16 @@ import {
   type StoredElection,
   createElection as svcCreateElection,
   fetchMerkleRootFromBackend,
+  fetchCandidatesFromBackend,
+  registerCandidatesOnChain,
   getCandidatesByElection,
   getSnapshotMerkleRoot,
   startElection as svcStartElection,
   finalizeElection as svcFinalizeElection,
   snapshotVoters,
+  assignRole as svcAssignRole,
+  deleteRole as svcDeleteRole,
+  RBAC_ROLES,
 } from '../services/admin.service'
 import type { TxState } from '@/types/tx.types'
 import { INITIAL_TX_STATE } from '@/types/tx.types'
@@ -73,6 +78,12 @@ export interface FinalizeElectionForm {
   publicInputs: string
 }
 
+export interface RoleAssignmentForm {
+  address: string
+  role: string
+  action: 'grant' | 'revoke'
+}
+
 // ── ViewModel public shape ─────────────────────────────────────────────────────
 
 export interface AdminViewModel {
@@ -126,12 +137,30 @@ export interface AdminViewModel {
   candidateViewError: string | null
   loadCandidates: () => Promise<void>
   closeCandidateView: () => void
+
+  // ── Register Candidates ──────────────────────────────────────────────────────
+  selectedElectionForRegisterCandidates: string
+  setSelectedElectionForRegisterCandidates: (value: string) => void
+  backendCandidatesPreview: CandidateViewItem[]
+  backendCandidatesPreviewError: string | null
+  loadBackendCandidatesPreview: () => Promise<void>
+  registerCandidatesTx: TxState
+  submitRegisterCandidates: () => Promise<void>
+  resetRegisterCandidates: () => void
+
+  // ── Role Management ──────────────────────────────────────────────────────────
+  roleAssignmentForm: RoleAssignmentForm
+  setRoleAssignmentForm: (form: Partial<RoleAssignmentForm>) => void
+  submitRoleAssignment: () => Promise<void>
+  roleAssignmentTx: TxState
+  resetRoleAssignment: () => void
+  availableRoles: string[]
 }
 
 // ── Hook implementation ────────────────────────────────────────────────────────
 
 export function useAdminViewModel(): AdminViewModel {
-  const { electionManager, voterRegistry, candidateRegistry } = useContracts()
+  const { electionManager, voterRegistry, candidateRegistry, rbacProxy } = useContracts()
   const { signer, account } = useWallet()
   const [storedElections, setStoredElections] = useState<StoredElection[]>(() => readStoredElections())
 
@@ -167,6 +196,20 @@ export function useAdminViewModel(): AdminViewModel {
   const [candidateViewError, setCandidateViewError] = useState<string | null>(null)
   const [candidateViewOpen, setCandidateViewOpen] = useState(false)
 
+  // ── Register Candidates state ────────────────────────────────────────────────
+  const [selectedElectionForRegisterCandidates, setSelectedElectionForRegisterCandidates] = useState<string>('')
+  const [backendCandidatesPreview, setBackendCandidatesPreview] = useState<CandidateViewItem[]>([])
+  const [backendCandidatesPreviewError, setBackendCandidatesPreviewError] = useState<string | null>(null)
+  const [registerCandidatesTx, setRegisterCandidatesTx] = useState<TxState>(INITIAL_TX_STATE)
+
+  // ── Role assignment state ────────────────────────────────────────────────────────────
+  const [roleAssignmentForm, setRoleAssignmentFormState] = useState<RoleAssignmentForm>({
+    address: '',
+    role: Object.keys(RBAC_ROLES)[0],
+    action: 'grant',
+  })
+  const [roleAssignmentTx, setRoleAssignmentTx] = useState<TxState>(INITIAL_TX_STATE)
+
   // ── Guard: must have signer ──────────────────────────────────────────────────
   function requireSigner(label: string): boolean {
     if (!signer) {
@@ -198,6 +241,10 @@ export function useAdminViewModel(): AdminViewModel {
 
   const setFinalizeForm = useCallback((patch: Partial<FinalizeElectionForm>) => {
     setFinalizeFormState((prev) => ({ ...prev, ...patch }))
+  }, [])
+
+  const setRoleAssignmentForm = useCallback((patch: Partial<RoleAssignmentForm>) => {
+    setRoleAssignmentFormState((prev) => ({ ...prev, ...patch }))
   }, [])
 
   // ── submitCreate ─────────────────────────────────────────────────────────────
@@ -426,9 +473,97 @@ export function useAdminViewModel(): AdminViewModel {
     setCandidateViewOpen(false)
   }, [])
 
+  // ── loadBackendCandidatesPreview ──────────────────────────────────────────────
+  const loadBackendCandidatesPreview = useCallback(async () => {
+    const electionId = parseInt(selectedElectionForRegisterCandidates, 10)
+    if (isNaN(electionId) || electionId < 0) {
+      setBackendCandidatesPreviewError('Select a valid election')
+      return
+    }
+    setBackendCandidatesPreviewError(null)
+    setBackendCandidatesPreview([])
+    try {
+      const response = await fetchCandidatesFromBackend(electionId)
+      setBackendCandidatesPreview(response.candidates)
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err)
+      setBackendCandidatesPreviewError(message)
+    }
+  }, [selectedElectionForRegisterCandidates])
+
+  // ── submitRegisterCandidates ──────────────────────────────────────────────────
+  const submitRegisterCandidates = useCallback(async () => {
+    if (!requireSigner('submitRegisterCandidates')) {
+      setRegisterCandidatesTx({ status: 'error', isPending: false, isSuccess: false, txHash: null, error: 'Wallet not connected' })
+      return
+    }
+    const electionId = parseInt(selectedElectionForRegisterCandidates, 10)
+    if (isNaN(electionId) || electionId < 0) {
+      setRegisterCandidatesTx({ status: 'error', isPending: false, isSuccess: false, txHash: null, error: 'Select a valid election' })
+      return
+    }
+    if (backendCandidatesPreview.length === 0) {
+      setRegisterCandidatesTx({ status: 'error', isPending: false, isSuccess: false, txHash: null, error: 'Load candidates from backend first' })
+      return
+    }
+    if (!requireContract(candidateRegistry, 'CandidateRegistry', 'submitRegisterCandidates')) {
+      setRegisterCandidatesTx({ status: 'error', isPending: false, isSuccess: false, txHash: null, error: 'CandidateRegistry contract not available — check .env' })
+      return
+    }
+    setRegisterCandidatesTx({ status: 'pending', isPending: true, isSuccess: false, txHash: null, error: null })
+    try {
+      const receipt = await registerCandidatesOnChain(candidateRegistry, electionId, backendCandidatesPreview)
+      setRegisterCandidatesTx({ status: 'success', isPending: false, isSuccess: true, txHash: receipt.hash, error: null })
+      log.success('Candidates registered via VM', { electionId, hash: receipt.hash })
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err)
+      log.error('submitRegisterCandidates failed', { error: message })
+      setRegisterCandidatesTx({ status: 'error', isPending: false, isSuccess: false, txHash: null, error: message })
+    }
+  }, [candidateRegistry, selectedElectionForRegisterCandidates, backendCandidatesPreview, signer]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  const resetRegisterCandidates = useCallback(() => setRegisterCandidatesTx(INITIAL_TX_STATE), [])
+
   const resetSnapshot = useCallback(() => {
     setSnapshotTx(INITIAL_TX_STATE)
   }, [])
+
+  // ── submitRoleAssignment ───────────────────────────────────────────────────────────
+  const submitRoleAssignment = useCallback(async () => {
+    if (!requireSigner('submitRoleAssignment')) {
+      setRoleAssignmentTx({ status: 'error', isPending: false, isSuccess: false, txHash: null, error: 'Wallet not connected' })
+      return
+    }
+    if (!roleAssignmentForm.address.trim()) {
+      setRoleAssignmentTx({ status: 'error', isPending: false, isSuccess: false, txHash: null, error: 'Address is required' })
+      return
+    }
+    if (!roleAssignmentForm.role) {
+      setRoleAssignmentTx({ status: 'error', isPending: false, isSuccess: false, txHash: null, error: 'Role is required' })
+      return
+    }
+    if (!requireContract(rbacProxy, 'RbacProxy', 'submitRoleAssignment')) {
+      setRoleAssignmentTx({ status: 'error', isPending: false, isSuccess: false, txHash: null, error: 'RbacProxy contract not available — add VITE_LOCAL_RBAC_PROXY to .env' })
+      return
+    }
+
+    const roleBytes32 = RBAC_ROLES[roleAssignmentForm.role]
+    setRoleAssignmentTx({ status: 'pending', isPending: true, isSuccess: false, txHash: null, error: null })
+
+    try {
+      const receipt = roleAssignmentForm.action === 'grant'
+        ? await svcAssignRole(rbacProxy, roleBytes32, roleAssignmentForm.address.trim())
+        : await svcDeleteRole(rbacProxy, roleBytes32, roleAssignmentForm.address.trim())
+      setRoleAssignmentTx({ status: 'success', isPending: false, isSuccess: true, txHash: receipt.hash, error: null })
+      log.success('Role assignment complete', { action: roleAssignmentForm.action, role: roleAssignmentForm.role })
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err)
+      log.error('submitRoleAssignment failed', { error: message })
+      setRoleAssignmentTx({ status: 'error', isPending: false, isSuccess: false, txHash: null, error: message })
+    }
+  }, [rbacProxy, roleAssignmentForm, signer]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  const resetRoleAssignment = useCallback(() => setRoleAssignmentTx(INITIAL_TX_STATE), [])
 
   return {
     isWalletConnected: !!account,
@@ -457,5 +592,19 @@ export function useAdminViewModel(): AdminViewModel {
     candidateViewError,
     loadCandidates,
     closeCandidateView,
+    selectedElectionForRegisterCandidates,
+    setSelectedElectionForRegisterCandidates,
+    backendCandidatesPreview,
+    backendCandidatesPreviewError,
+    loadBackendCandidatesPreview,
+    registerCandidatesTx,
+    submitRegisterCandidates,
+    resetRegisterCandidates,
+    roleAssignmentForm,
+    setRoleAssignmentForm,
+    submitRoleAssignment,
+    roleAssignmentTx,
+    resetRoleAssignment,
+    availableRoles: Object.keys(RBAC_ROLES),
   }
 }

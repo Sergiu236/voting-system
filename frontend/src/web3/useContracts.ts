@@ -9,6 +9,7 @@ import {
   getCandidateRegistry,
   getResultAggregator,
   getVoterRegistry,
+  getRbacProxy,
 } from '@/contracts/contracts'
 import { useWallet } from './useWallet'
 
@@ -57,6 +58,7 @@ export function useContracts() {
         candidateRegistry: getCandidateRegistry(ADDRESSES.CandidateRegistry, runner),
         resultAggregator:  getResultAggregator(ADDRESSES.ResultAggregator, runner),
         voterRegistry:     getVoterRegistry(ADDRESSES.VoterRegistry, runner),
+        rbacProxy:         getRbacProxy(ADDRESSES.RbacProxy, runner),
       }
 
       // Surface any contracts that could not be instantiated due to missing addresses.

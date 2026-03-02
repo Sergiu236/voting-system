@@ -150,7 +150,66 @@ export default function AdminPage() {
         </div>
       </section>
 
-      {/* ── 3. Candidates Viewer ───────────────────────────────────────────── */}
+      {/* ── 3. Register Candidates ─────────────────────────────────────────── */}
+      <section className="rounded-xl border border-zinc-700 bg-zinc-800 p-6 space-y-4">
+        <div>
+          <h2 className="text-base font-semibold text-white">Register Candidates</h2>
+          <p className="mt-0.5 text-xs text-zinc-400">
+            Fetch candidates from the backend dataset and register them on-chain so they appear when querying the blockchain.
+          </p>
+        </div>
+
+        <div className="space-y-1">
+          <label className="block text-xs text-zinc-400">Election</label>
+          <select
+            value={vm.selectedElectionForRegisterCandidates}
+            onChange={e => {
+              vm.setSelectedElectionForRegisterCandidates(e.target.value)
+              vm.resetRegisterCandidates()
+            }}
+            className="w-full rounded-lg border border-zinc-600 bg-zinc-700 px-3 py-2 text-sm text-white focus:border-violet-500 focus:outline-none"
+          >
+            <option value="">Select election</option>
+            {vm.storedElections.map(election => (
+              <option key={election.id} value={election.id}>{`#${election.id} — ${election.name}`}</option>
+            ))}
+          </select>
+        </div>
+
+        <button
+          onClick={vm.loadBackendCandidatesPreview}
+          className="w-full rounded-lg bg-zinc-700 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-zinc-600"
+        >
+          Fetch Candidates from Backend
+        </button>
+
+        {vm.backendCandidatesPreviewError && (
+          <p className="text-xs text-red-400">{vm.backendCandidatesPreviewError}</p>
+        )}
+
+        {vm.backendCandidatesPreview.length > 0 && (
+          <div className="rounded-lg border border-zinc-700 bg-zinc-900 p-3 space-y-2">
+            <p className="text-xs text-zinc-400 font-semibold">{vm.backendCandidatesPreview.length} candidate(s) found in backend:</p>
+            {vm.backendCandidatesPreview.map(c => (
+              <div key={c.candidateId} className="text-xs text-zinc-300 border-t border-zinc-800 pt-2">
+                <span className="font-semibold text-white">#{c.candidateId}</span> · {c.party} · {c.names.join(', ')}
+              </div>
+            ))}
+          </div>
+        )}
+
+        <button
+          onClick={vm.submitRegisterCandidates}
+          disabled={vm.registerCandidatesTx.isPending || vm.backendCandidatesPreview.length === 0 || !vm.isWalletConnected}
+          className="w-full rounded-lg bg-violet-700 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-violet-600 disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          {vm.registerCandidatesTx.isPending ? 'Registering…' : 'Register Candidates on Blockchain'}
+        </button>
+
+        <TxBanner txState={vm.registerCandidatesTx} onReset={vm.resetRegisterCandidates} className="mt-3" />
+      </section>
+
+      {/* ── 4. Candidates Viewer ───────────────────────────────────────────── */}
       <section className="rounded-xl border border-zinc-700 bg-zinc-800 p-6 space-y-4">
         <h2 className="text-base font-semibold text-white">View Candidates</h2>
 
@@ -176,7 +235,7 @@ export default function AdminPage() {
         </button>
       </section>
 
-      {/* ── 4. Start Election ──────────────────────────────────────────────── */}
+      {/* ── 5. Start Election ──────────────────────────────────────────────── */}
       <section className="rounded-xl border border-zinc-700 bg-zinc-800 p-6 space-y-4">
         <h2 className="text-base font-semibold text-white">Start Election</h2>
 
@@ -205,7 +264,7 @@ export default function AdminPage() {
         <TxBanner txState={vm.startTx} onReset={vm.resetStart} className="mt-3" />
       </section>
 
-      {/* ── 5. Finalize Election ───────────────────────────────────────────── */}
+      {/* ── 6. Finalize Election ───────────────────────────────────────────── */}
       <section className="rounded-xl border border-zinc-700 bg-zinc-800 p-6 space-y-4">
         <h2 className="text-base font-semibold text-white">Finalize Election</h2>
 
@@ -254,6 +313,82 @@ export default function AdminPage() {
         </button>
 
         <TxBanner txState={vm.finalizeTx} onReset={vm.resetFinalize} className="mt-3" />
+      </section>
+
+      {/* ── 7. Role Management ─────────────────────────────────────────────── */}
+      <section className="rounded-xl border border-zinc-700 bg-zinc-800 p-6 space-y-4">
+        <div>
+          <h2 className="text-base font-semibold text-white">Role Management</h2>
+          <p className="mt-0.5 text-xs text-zinc-400">
+            Grant or revoke roles on the RoleBasedAccessProxy for any address.
+          </p>
+        </div>
+
+        <div className="space-y-3">
+          <div className="space-y-1">
+            <label className="block text-xs text-zinc-400">Account Address</label>
+            <input
+              type="text"
+              value={vm.roleAssignmentForm.address}
+              onChange={e => vm.setRoleAssignmentForm({ address: e.target.value })}
+              placeholder="0x…"
+              className="w-full rounded-lg border border-zinc-600 bg-zinc-700 px-3 py-2 text-sm font-mono text-white placeholder-zinc-500 focus:border-violet-500 focus:outline-none"
+            />
+          </div>
+
+          <div className="space-y-1">
+            <label className="block text-xs text-zinc-400">Role</label>
+            <select
+              value={vm.roleAssignmentForm.role}
+              onChange={e => vm.setRoleAssignmentForm({ role: e.target.value })}
+              className="w-full rounded-lg border border-zinc-600 bg-zinc-700 px-3 py-2 text-sm text-white focus:border-violet-500 focus:outline-none"
+            >
+              {vm.availableRoles.map(role => (
+                <option key={role} value={role}>{role}</option>
+              ))}
+            </select>
+          </div>
+
+          <div className="space-y-1">
+            <label className="block text-xs text-zinc-400">Action</label>
+            <div className="flex gap-3">
+              {(['grant', 'revoke'] as const).map(action => (
+                <label
+                  key={action}
+                  className="flex items-center gap-2 cursor-pointer select-none"
+                >
+                  <input
+                    type="radio"
+                    name="roleAction"
+                    value={action}
+                    checked={vm.roleAssignmentForm.action === action}
+                    onChange={() => vm.setRoleAssignmentForm({ action })}
+                    className="accent-violet-500"
+                  />
+                  <span className={`text-sm font-medium ${action === 'grant' ? 'text-emerald-400' : 'text-red-400'}`}>
+                    {action.charAt(0).toUpperCase() + action.slice(1)}
+                  </span>
+                </label>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        <button
+          onClick={vm.submitRoleAssignment}
+          disabled={vm.roleAssignmentTx.isPending || !vm.isWalletConnected}
+          className={`w-full rounded-lg px-4 py-2.5 text-sm font-semibold text-white transition disabled:cursor-not-allowed disabled:opacity-50 ${
+            vm.roleAssignmentForm.action === 'grant'
+              ? 'bg-emerald-700 hover:bg-emerald-600'
+              : 'bg-red-700 hover:bg-red-600'
+          }`}
+        >
+          {vm.roleAssignmentTx.isPending
+            ? (vm.roleAssignmentForm.action === 'grant' ? 'Granting…' : 'Revoking…')
+            : (vm.roleAssignmentForm.action === 'grant' ? 'Grant Role' : 'Revoke Role')}
+        </button>
+
+        <TxBanner txState={vm.roleAssignmentTx} onReset={vm.resetRoleAssignment} className="mt-3" />
       </section>
       </WalletGuard>
 

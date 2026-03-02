@@ -12,6 +12,7 @@
   "author": "",
   "license": "ISC",
   "dependencies": {
+    "cors": "^2.8.6",
     "ethers": "^6.16.0",
     "express": "^5.2.1",
     "keccak256": "^1.0.6",
@@ -20,6 +21,7 @@
     "winston-daily-rotate-file": "^5.0.0"
   },
   "devDependencies": {
+    "@types/cors": "^2.8.19",
     "@types/express": "^5.0.6",
     "@types/node": "^25.3.3",
     "ts-node-dev": "^2.0.0",

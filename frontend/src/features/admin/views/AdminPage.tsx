@@ -65,23 +65,133 @@ export default function AdminPage() {
           </p>
         )}
 
+        <p className="text-xs text-zinc-400">
+          Stored elections (local browser): <span className="font-semibold">{vm.storedElections.length}</span>
+        </p>
+
         <TxBanner txState={vm.createTx} onReset={vm.resetCreate} className="mt-3" />
       </section>
 
-      {/* ── 2. Start Election ──────────────────────────────────────────────── */}
+      {/* ── 2. Voter Registry ──────────────────────────────────────────────── */}
+      <section className="rounded-xl border border-zinc-700 bg-zinc-800 p-6 space-y-4">
+        <h2 className="text-base font-semibold text-white">Voter Registry</h2>
+
+        <div className="space-y-1">
+          <label className="block text-xs text-zinc-400">Election (for Merkle root + snapshot)</label>
+          <select
+            value={vm.selectedElectionForRoot}
+            onChange={e => vm.setSelectedElectionForRoot(e.target.value)}
+            className="w-full rounded-lg border border-zinc-600 bg-zinc-700 px-3 py-2 text-sm text-white focus:border-violet-500 focus:outline-none"
+          >
+            <option value="">Select election</option>
+            {vm.storedElections.map(election => (
+              <option key={election.id} value={election.id}>{`#${election.id} — ${election.name}`}</option>
+            ))}
+          </select>
+        </div>
+
+        <button
+          onClick={vm.loadMerkleRoot}
+          className="w-full rounded-lg bg-zinc-700 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-zinc-600"
+        >
+          Fetch Merkle Root from Backend
+        </button>
+
+        {vm.backendMerkleRoot && (
+          <div className="rounded-lg border border-zinc-700 bg-zinc-900 p-3 text-xs text-zinc-300 space-y-1">
+            <p>Voters in dataset: {vm.backendRootVoterCount}</p>
+            <p className="break-all">Merkle root: <span className="font-mono">{vm.backendMerkleRoot}</span></p>
+          </div>
+        )}
+
+        {vm.backendRootError && (
+          <p className="text-xs text-red-400">{vm.backendRootError}</p>
+        )}
+
+        <button
+          onClick={vm.submitSnapshot}
+          disabled={vm.snapshotTx.isPending || !vm.backendMerkleRoot || !vm.isWalletConnected}
+          className="w-full rounded-lg bg-violet-700 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-violet-600 disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          {vm.snapshotTx.isPending ? 'Snapshotting…' : 'Snapshot to Blockchain'}
+        </button>
+
+        <TxBanner txState={vm.snapshotTx} onReset={vm.resetSnapshot} className="mt-3" />
+
+        <div className="border-t border-zinc-700 pt-4 space-y-3">
+          <h3 className="text-sm font-semibold text-white">Check Snapshot on Blockchain</h3>
+          <select
+            value={vm.selectedElectionForSnapshotView}
+            onChange={e => vm.setSelectedElectionForSnapshotView(e.target.value)}
+            className="w-full rounded-lg border border-zinc-600 bg-zinc-700 px-3 py-2 text-sm text-white focus:border-violet-500 focus:outline-none"
+          >
+            <option value="">Select election</option>
+            {vm.storedElections.map(election => (
+              <option key={election.id} value={election.id}>{`#${election.id} — ${election.name}`}</option>
+            ))}
+          </select>
+
+          <button
+            onClick={vm.loadOnChainSnapshot}
+            className="w-full rounded-lg bg-zinc-700 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-zinc-600"
+          >
+            Get Snapshot from Blockchain
+          </button>
+
+          {vm.onChainSnapshotRoot && (
+            <p className="text-xs text-zinc-300 break-all">
+              Snapshot root: <span className="font-mono">{vm.onChainSnapshotRoot}</span>
+            </p>
+          )}
+
+          {vm.onChainSnapshotError && (
+            <p className="text-xs text-red-400">{vm.onChainSnapshotError}</p>
+          )}
+        </div>
+      </section>
+
+      {/* ── 3. Candidates Viewer ───────────────────────────────────────────── */}
+      <section className="rounded-xl border border-zinc-700 bg-zinc-800 p-6 space-y-4">
+        <h2 className="text-base font-semibold text-white">View Candidates</h2>
+
+        <div className="space-y-1">
+          <label className="block text-xs text-zinc-400">Election</label>
+          <select
+            value={vm.selectedElectionForCandidates}
+            onChange={e => vm.setSelectedElectionForCandidates(e.target.value)}
+            className="w-full rounded-lg border border-zinc-600 bg-zinc-700 px-3 py-2 text-sm text-white focus:border-violet-500 focus:outline-none"
+          >
+            <option value="">Select election</option>
+            {vm.storedElections.map(election => (
+              <option key={election.id} value={election.id}>{`#${election.id} — ${election.name}`}</option>
+            ))}
+          </select>
+        </div>
+
+        <button
+          onClick={vm.loadCandidates}
+          className="w-full rounded-lg bg-zinc-700 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-zinc-600"
+        >
+          Open Candidates View
+        </button>
+      </section>
+
+      {/* ── 4. Start Election ──────────────────────────────────────────────── */}
       <section className="rounded-xl border border-zinc-700 bg-zinc-800 p-6 space-y-4">
         <h2 className="text-base font-semibold text-white">Start Election</h2>
 
         <div className="space-y-1">
           <label className="block text-xs text-zinc-400">Election ID</label>
-          <input
-            type="number"
-            min={0}
+          <select
             value={vm.startForm.electionId}
             onChange={e => vm.setStartForm({ electionId: e.target.value })}
-            placeholder="0"
             className="w-full rounded-lg border border-zinc-600 bg-zinc-700 px-3 py-2 text-sm text-white placeholder-zinc-500 focus:border-violet-500 focus:outline-none"
-          />
+          >
+            <option value="">Select election</option>
+            {vm.storedElections.map(election => (
+              <option key={election.id} value={election.id}>{`#${election.id} — ${election.name}`}</option>
+            ))}
+          </select>
         </div>
 
         <button
@@ -95,21 +205,23 @@ export default function AdminPage() {
         <TxBanner txState={vm.startTx} onReset={vm.resetStart} className="mt-3" />
       </section>
 
-      {/* ── 3. Finalize Election ───────────────────────────────────────────── */}
+      {/* ── 5. Finalize Election ───────────────────────────────────────────── */}
       <section className="rounded-xl border border-zinc-700 bg-zinc-800 p-6 space-y-4">
         <h2 className="text-base font-semibold text-white">Finalize Election</h2>
 
         <div className="space-y-3">
           <div className="space-y-1">
             <label className="block text-xs text-zinc-400">Election ID</label>
-            <input
-              type="number"
-              min={0}
+            <select
               value={vm.finalizeForm.electionId}
               onChange={e => vm.setFinalizeForm({ electionId: e.target.value })}
-              placeholder="0"
               className="w-full rounded-lg border border-zinc-600 bg-zinc-700 px-3 py-2 text-sm text-white placeholder-zinc-500 focus:border-violet-500 focus:outline-none"
-            />
+            >
+              <option value="">Select election</option>
+              {vm.storedElections.map(election => (
+                <option key={election.id} value={election.id}>{`#${election.id} — ${election.name}`}</option>
+              ))}
+            </select>
           </div>
           <div className="space-y-1">
             <label className="block text-xs text-zinc-400">Proof (hex bytes)</label>
@@ -144,6 +256,42 @@ export default function AdminPage() {
         <TxBanner txState={vm.finalizeTx} onReset={vm.resetFinalize} className="mt-3" />
       </section>
       </WalletGuard>
+
+      {vm.candidateViewOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
+          <div className="w-full max-w-2xl rounded-xl border border-zinc-700 bg-zinc-900 p-6 space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="text-lg font-semibold text-white">Candidates</h3>
+              <button
+                onClick={vm.closeCandidateView}
+                className="rounded-md border border-zinc-600 px-3 py-1 text-xs text-zinc-300 hover:bg-zinc-800"
+              >
+                Close
+              </button>
+            </div>
+
+            {vm.candidateViewError && (
+              <p className="text-sm text-red-400">{vm.candidateViewError}</p>
+            )}
+
+            {!vm.candidateViewError && vm.candidateItems.length === 0 && (
+              <p className="text-sm text-zinc-400">No candidates found for this election.</p>
+            )}
+
+            <div className="space-y-3 max-h-[60vh] overflow-y-auto pr-1">
+              {vm.candidateItems.map(candidate => (
+                <div key={candidate.candidateId} className="rounded-lg border border-zinc-700 bg-zinc-800 p-4 space-y-1">
+                  <p className="text-sm font-semibold text-white">
+                    Candidate ID: <span className="font-mono">{candidate.candidateId}</span>
+                  </p>
+                  <p className="text-sm text-zinc-300">Party: <span className="font-semibold">{candidate.party}</span></p>
+                  <p className="text-xs text-zinc-400">Names: {candidate.names.join(', ') || 'N/A'}</p>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   )
 }

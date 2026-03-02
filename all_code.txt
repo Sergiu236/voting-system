@@ -1,0 +1,3019 @@
+﻿--- FILE: C:\Users\sergi\Desktop\BachelorDegree\voting-system\backend\src\index.ts ---
+
+import express from "express";
+import { proofRouter } from "./routes/proof.routes";
+import { errorHandler, notFoundHandler } from "./utils/error-handler";
+import { logger } from "./utils/logger";
+
+const app = express();
+const port = Number(process.env.PORT ?? 4000);
+
+app.use(express.json());
+
+app.use((req, _res, next) => {
+  logger.info("Incoming request", {
+    method: req.method,
+    path: req.path,
+    query: req.query,
+  });
+  next();
+});
+
+app.use("/", proofRouter);
+
+app.use(notFoundHandler);
+app.use(errorHandler);
+
+app.listen(port, () => {
+  logger.info("Merkle proof backend started", { port });
+});
+
+
+
+--- FILE: C:\Users\sergi\Desktop\BachelorDegree\voting-system\backend\src\routes\proof.routes.ts ---
+
+import { Router, type Request, type Response, type NextFunction } from "express";
+import { validateGenerateProofRequest } from "../utils/validation";
+import { AppError } from "../utils/app-error";
+import { merkleProofService } from "../services/merkle-proof.service";
+import { logger } from "../utils/logger";
+
+const router = Router();
+
+router.post("/generate-proof", async (req: Request, res: Response, next: NextFunction) => {
+  const parseResult = validateGenerateProofRequest(req.body);
+
+  if (!parseResult.success) {
+    logger.warn("Validation failed on /generate-proof", {
+      input: req.body,
+      validationErrors: parseResult.error,
+    });
+
+    return next(new AppError("Invalid request body", 400, parseResult.error));
+  }
+
+  const input = parseResult.data;
+
+  try {
+    const proofData = await merkleProofService.generateProof(input.electionId, input.voterAddress);
+
+    logger.info("Proof generated", {
+      input,
+      result: proofData,
+    });
+
+    return res.status(200).json(proofData);
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : "Unknown error";
+
+    logger.warn("Proof generation failed", {
+      input,
+      error: message,
+    });
+
+    return next(error);
+  }
+});
+
+export { router as proofRouter };
+
+
+
+--- FILE: C:\Users\sergi\Desktop\BachelorDegree\voting-system\backend\src\services\merkle-proof.service.ts ---
+
+import { AbiCoder, getAddress } from "ethers";
+import { MerkleTree } from "merkletreejs";
+import keccak256 from "keccak256";
+import { voterDataService } from "./voter-data.service";
+import { AppError } from "../utils/app-error";
+
+export interface ProofResponse {
+  index: number;
+  voterHash: string;
+  proof: string[];
+}
+
+class MerkleProofService {
+  private readonly abiCoder = AbiCoder.defaultAbiCoder();
+
+  public async generateProof(electionId: number, voterAddress: string): Promise<ProofResponse> {
+    const voters = await voterDataService.getVotersByElection(electionId);
+
+    if (voters.length === 0) {
+      throw new AppError("No voters found for election", 404, { electionId });
+    }
+
+    const normalizedVoters = voters.map((address) => getAddress(address));
+    const normalizedTarget = getAddress(voterAddress);
+    const index = normalizedVoters.findIndex((address) => address === normalizedTarget);
+
+    if (index < 0) {
+      throw new AppError("Voter address not found in election list", 404, {
+        electionId,
+        voterAddress: normalizedTarget,
+      });
+    }
+
+    const leaves = normalizedVoters.map((address, voterIndex) =>
+      this.computeLeaf(voterIndex, address),
+    );
+
+    const tree = new MerkleTree(leaves, keccak256, { sortPairs: true });
+    const targetLeaf = leaves[index];
+
+    if (!targetLeaf) {
+      throw new AppError("Failed to resolve target leaf", 500, {
+        electionId,
+        voterAddress: normalizedTarget,
+        index,
+      });
+    }
+
+    const proof = tree.getHexProof(targetLeaf);
+
+    return {
+      index,
+      voterHash: `0x${targetLeaf.toString("hex")}`,
+      proof,
+    };
+  }
+
+  private computeLeaf(index: number, voterAddress: string): Buffer {
+    const encoded = this.abiCoder.encode(["uint256", "address"], [index, voterAddress]);
+    return keccak256(Buffer.from(encoded.slice(2), "hex"));
+  }
+}
+
+export const merkleProofService = new MerkleProofService();
+
+
+
+--- FILE: C:\Users\sergi\Desktop\BachelorDegree\voting-system\backend\src\services\voter-data.service.ts ---
+
+import { promises as fs } from "fs";
+import path from "path";
+import { AppError } from "../utils/app-error";
+
+type ElectionVotersData = Record<string, string[]>;
+
+class VoterDataService {
+  private readonly dataPath = path.resolve(process.cwd(), "src/data/voters.json");
+
+  public async getVotersByElection(electionId: number): Promise<string[]> {
+    const allData = await this.readDataFile();
+    return allData[String(electionId)] ?? [];
+  }
+
+  private async readDataFile(): Promise<ElectionVotersData> {
+    try {
+      const fileContent = await fs.readFile(this.dataPath, "utf8");
+      return JSON.parse(fileContent) as ElectionVotersData;
+    } catch (error: unknown) {
+      throw new AppError("Failed to load voter dataset", 500, {
+        filePath: this.dataPath,
+        reason: error instanceof Error ? error.message : "Unknown error",
+      });
+    }
+  }
+}
+
+export const voterDataService = new VoterDataService();
+
+
+
+--- FILE: C:\Users\sergi\Desktop\BachelorDegree\voting-system\backend\src\utils\app-error.ts ---
+
+export class AppError extends Error {
+  public readonly statusCode: number;
+  public readonly details?: unknown;
+
+  constructor(message: string, statusCode = 500, details?: unknown) {
+    super(message);
+    this.name = "AppError";
+    this.statusCode = statusCode;
+    this.details = details;
+  }
+}
+
+
+
+--- FILE: C:\Users\sergi\Desktop\BachelorDegree\voting-system\backend\src\utils\error-handler.ts ---
+
+import { type Request, type Response, type NextFunction } from "express";
+import { AppError } from "./app-error";
+import { logger } from "./logger";
+
+export const notFoundHandler = (req: Request, _res: Response, next: NextFunction): void => {
+  next(new AppError("Route not found", 404, { method: req.method, path: req.path }));
+};
+
+export const errorHandler = (
+  error: unknown,
+  req: Request,
+  res: Response,
+  _next: NextFunction,
+): Response => {
+  if (error instanceof AppError) {
+    logger.warn("Handled application error", {
+      method: req.method,
+      path: req.path,
+      input: req.body,
+      error: error.message,
+      details: error.details,
+      statusCode: error.statusCode,
+    });
+
+    return res.status(error.statusCode).json({
+      message: error.message,
+      details: error.details,
+    });
+  }
+
+  const message = error instanceof Error ? error.message : "Unknown server error";
+  const stack = error instanceof Error ? error.stack : undefined;
+
+  logger.error("Unhandled error", {
+    method: req.method,
+    path: req.path,
+    input: req.body,
+    error: message,
+    stack,
+  });
+
+  return res.status(500).json({
+    message: "Internal server error",
+  });
+};
+
+
+
+--- FILE: C:\Users\sergi\Desktop\BachelorDegree\voting-system\backend\src\utils\logger.ts ---
+
+import fs from "fs";
+import path from "path";
+import winston from "winston";
+import DailyRotateFile from "winston-daily-rotate-file";
+
+const logsDirectory = path.resolve(process.cwd(), "logs");
+fs.mkdirSync(logsDirectory, { recursive: true });
+
+export const logger = winston.createLogger({
+  level: process.env.LOG_LEVEL ?? "info",
+  format: winston.format.combine(winston.format.timestamp(), winston.format.errors({ stack: true }), winston.format.json()),
+  transports: [
+    new DailyRotateFile({
+      dirname: logsDirectory,
+      filename: "backend-%DATE%.log",
+      datePattern: "YYYY-MM-DD",
+      maxFiles: "30d",
+      zippedArchive: false,
+    }),
+    new winston.transports.Console({
+      format: winston.format.combine(winston.format.timestamp(), winston.format.json()),
+    }),
+  ],
+});
+
+
+
+--- FILE: C:\Users\sergi\Desktop\BachelorDegree\voting-system\backend\src\utils\validation.ts ---
+
+import { isAddress } from "ethers";
+
+export interface GenerateProofRequestBody {
+  electionId: number;
+  voterAddress: string;
+}
+
+interface ValidationSuccess {
+  success: true;
+  data: GenerateProofRequestBody;
+}
+
+interface ValidationFailure {
+  success: false;
+  error: {
+    message: string;
+    issues: string[];
+  };
+}
+
+type ValidationResult = ValidationSuccess | ValidationFailure;
+
+export const validateGenerateProofRequest = (payload: unknown): ValidationResult => {
+  const issues: string[] = [];
+
+  if (!payload || typeof payload !== "object") {
+    return {
+      success: false,
+      error: {
+        message: "Request body must be an object",
+        issues: ["Invalid JSON payload"],
+      },
+    };
+  }
+
+  const body = payload as Partial<GenerateProofRequestBody>;
+
+  if (!Number.isInteger(body.electionId) || (body.electionId ?? -1) < 0) {
+    issues.push("electionId must be a non-negative integer");
+  }
+
+  if (typeof body.voterAddress !== "string" || body.voterAddress.trim().length === 0) {
+    issues.push("voterAddress must be a non-empty string");
+  } else if (!isAddress(body.voterAddress)) {
+    issues.push("voterAddress must be a valid Ethereum address");
+  }
+
+  if (issues.length > 0) {
+    return {
+      success: false,
+      error: {
+        message: "Validation failed",
+        issues,
+      },
+    };
+  }
+
+  return {
+    success: true,
+    data: {
+      electionId: body.electionId as number,
+      voterAddress: body.voterAddress as string,
+    },
+  };
+};
+
+
+
+--- FILE: C:\Users\sergi\Desktop\BachelorDegree\voting-system\frontend\vite.config.ts ---
+
+import { defineConfig } from 'vite'
+import react from '@vitejs/plugin-react'
+
+export default defineConfig({
+  plugins: [react()],
+  resolve: {
+    alias: {
+      '@': '/src',
+    },
+  },
+})
+
+
+
+--- FILE: C:\Users\sergi\Desktop\BachelorDegree\voting-system\frontend\src\App.tsx ---
+
+// â”€â”€ App â€” Layout shell â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// Renders the top-level Chrome: wallet bar + nav.
+// Child routes render inside <Outlet />.
+// No direct contract calls here â€” wallet state only for the connection bar.
+
+import { Outlet, NavLink } from 'react-router-dom'
+import { useWallet } from '@/web3/useWallet'
+import logger from '@/logger'
+import NetworkMismatchWarning from '@/components/NetworkMismatchWarning'
+
+const log = logger.withContext('App')
+
+function truncate(addr: string) {
+  return `${addr.slice(0, 6)}â€¦${addr.slice(-4)}`
+}
+
+const NAV_LINK_BASE =
+  'px-3 py-1.5 rounded-md text-sm font-medium transition'
+const NAV_LINK_ACTIVE =
+  'bg-zinc-700 text-white'
+const NAV_LINK_INACTIVE =
+  'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800'
+
+// â”€â”€ Layout shell â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+export default function App() {
+  const { account, chainId, isConnecting, error, connect, disconnect } = useWallet()
+  const connected = !!account
+  const expectedChainIdRaw = Number(import.meta.env.VITE_EXPECTED_CHAIN_ID ?? 31337)
+  const expectedChainId = Number.isFinite(expectedChainIdRaw) ? expectedChainIdRaw : 31337
+
+  log.info('App shell rendered', { connected, chainId })
+
+  return (
+    <div className="min-h-screen bg-zinc-950 text-zinc-100 flex flex-col">
+
+      {/* â”€â”€ Top nav bar â”€â”€ */}
+      <header className="sticky top-0 z-10 border-b border-zinc-800 bg-zinc-950/80 backdrop-blur-sm">
+        <div className="mx-auto flex max-w-5xl items-center justify-between gap-4 px-4 py-3">
+
+          {/* Brand */}
+          <div className="flex items-center gap-2">
+            <span className="text-lg font-bold tracking-tight">ðŸ—³ VotingSystem</span>
+            <span className="text-xs text-zinc-500 font-mono">
+              {import.meta.env.VITE_NETWORK ?? 'local'}
+            </span>
+          </div>
+
+          {/* Nav links */}
+          <nav className="flex items-center gap-1">
+            <NavLink
+              to="/"
+              end
+              className={({ isActive }) =>
+                `${NAV_LINK_BASE} ${isActive ? NAV_LINK_ACTIVE : NAV_LINK_INACTIVE}`
+              }
+            >
+              Elections
+            </NavLink>
+            <NavLink
+              to="/admin"
+              className={({ isActive }) =>
+                `${NAV_LINK_BASE} ${isActive ? NAV_LINK_ACTIVE : NAV_LINK_INACTIVE}`
+              }
+            >
+              Admin
+            </NavLink>
+          </nav>
+
+          {/* Wallet section */}
+          <div className="flex items-center gap-3">
+            {connected ? (
+              <>
+                <div className="hidden sm:flex items-center gap-2 text-xs">
+                  <span
+                    title={account}
+                    className="font-mono text-emerald-400 cursor-default"
+                  >
+                    {truncate(account)}
+                  </span>
+                  <span className="text-zinc-600">Â·</span>
+                  <span className="font-mono text-sky-400">{chainId}</span>
+                </div>
+                <button
+                  onClick={disconnect}
+                  className="rounded-md border border-zinc-700 px-3 py-1 text-xs text-zinc-400 transition hover:border-zinc-500 hover:text-zinc-200"
+                >
+                  Disconnect
+                </button>
+              </>
+            ) : (
+              <button
+                onClick={connect}
+                disabled={isConnecting}
+                className="rounded-md bg-sky-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-sky-500 disabled:opacity-50"
+              >
+                {isConnecting ? 'Connectingâ€¦' : 'Connect Wallet'}
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Wallet error banner */}
+        {error && (
+          <div className="border-t border-red-800 bg-red-900/30 px-4 py-2 text-xs text-red-300">
+            {error}
+          </div>
+        )}
+
+        {connected && (
+          <NetworkMismatchWarning
+            currentChainId={chainId}
+            expectedChainId={expectedChainId}
+          />
+        )}
+      </header>
+
+      {/* â”€â”€ Page content (child routes) â”€â”€ */}
+      <main className="mx-auto w-full max-w-5xl flex-1 px-4 py-8">
+        <Outlet />
+      </main>
+
+      {/* â”€â”€ Footer â”€â”€ */}
+      <footer className="border-t border-zinc-900 py-4 text-center text-xs text-zinc-700">
+        Voting System Â· On-chain Â· Read-only view
+      </footer>
+    </div>
+  )
+}
+
+
+
+--- FILE: C:\Users\sergi\Desktop\BachelorDegree\voting-system\frontend\src\logger.ts ---
+
+export { default } from './utils/logger'
+export type { LogLevel, LogEntry } from './utils/logger'
+
+
+
+--- FILE: C:\Users\sergi\Desktop\BachelorDegree\voting-system\frontend\src\main.tsx ---
+
+import React from 'react'
+import ReactDOM from 'react-dom/client'
+import { RouterProvider } from 'react-router-dom'
+import { router } from './router/router'
+import './index.css'
+import logger from './logger'
+import ErrorBoundary from '@/components/ErrorBoundary'
+
+const log = logger.withContext('main')
+log.info('Application bootstrapping', { env: import.meta.env.VITE_NETWORK ?? 'local' })
+
+ReactDOM.createRoot(document.getElementById('root')!).render(
+  <React.StrictMode>
+    <ErrorBoundary>
+      <RouterProvider router={router} />
+    </ErrorBoundary>
+  </React.StrictMode>,
+)
+
+
+
+--- FILE: C:\Users\sergi\Desktop\BachelorDegree\voting-system\frontend\src\vite-env.d.ts ---
+
+/// <reference types="vite/client" />
+
+interface ImportMetaEnv {
+  readonly VITE_NETWORK: 'local' | 'private'
+  readonly VITE_BACKEND_URL: string
+  readonly VITE_EXPECTED_CHAIN_ID: string
+  // local
+  readonly VITE_LOCAL_ELECTION_MANAGER: string
+  readonly VITE_LOCAL_CANDIDATE_REGISTRY: string
+  readonly VITE_LOCAL_RESULT_AGGREGATOR: string
+  // private
+  readonly VITE_PRIVATE_ELECTION_MANAGER: string
+  readonly VITE_PRIVATE_CANDIDATE_REGISTRY: string
+  readonly VITE_PRIVATE_RESULT_AGGREGATOR: string
+}
+
+interface ImportMeta {
+  readonly env: ImportMetaEnv
+}
+
+
+
+--- FILE: C:\Users\sergi\Desktop\BachelorDegree\voting-system\frontend\src\components\EmptyState.tsx ---
+
+// â”€â”€ EmptyState â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// Reusable empty-state placeholder. No logic, pure presentational.
+
+interface EmptyStateProps {
+  title?: string
+  description?: string
+  className?: string
+}
+
+export default function EmptyState({
+  title = 'Nothing here yet',
+  description,
+  className = '',
+}: EmptyStateProps) {
+  return (
+    <div
+      className={`flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-zinc-700 bg-zinc-900/50 py-10 text-center ${className}`}
+    >
+      <p className="text-zinc-400 font-medium">{title}</p>
+      {description && (
+        <p className="text-xs text-zinc-600">{description}</p>
+      )}
+    </div>
+  )
+}
+
+
+
+--- FILE: C:\Users\sergi\Desktop\BachelorDegree\voting-system\frontend\src\components\ErrorBoundary.tsx ---
+
+import { Component, type ErrorInfo, type ReactNode } from 'react'
+import logger from '@/logger'
+
+const log = logger.withContext('ErrorBoundary')
+
+interface ErrorBoundaryProps {
+  children: ReactNode
+}
+
+interface ErrorBoundaryState {
+  hasError: boolean
+  message: string
+}
+
+export default class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundaryState> {
+  public state: ErrorBoundaryState = {
+    hasError: false,
+    message: '',
+  }
+
+  public static getDerivedStateFromError(error: Error): ErrorBoundaryState {
+    return {
+      hasError: true,
+      message: error.message || 'Unexpected UI error',
+    }
+  }
+
+  public componentDidCatch(error: Error, errorInfo: ErrorInfo): void {
+    log.error('Uncaught React error', {
+      error,
+      componentStack: errorInfo.componentStack,
+    })
+  }
+
+  public render(): ReactNode {
+    if (!this.state.hasError) {
+      return this.props.children
+    }
+
+    return (
+      <div className="min-h-screen bg-zinc-950 text-zinc-100 flex items-center justify-center px-4">
+        <div className="w-full max-w-xl rounded-xl border border-red-800 bg-red-950/30 p-6 space-y-3">
+          <h1 className="text-lg font-semibold text-red-300">Something went wrong</h1>
+          <p className="text-sm text-red-200 break-all">{this.state.message}</p>
+          <button
+            onClick={() => window.location.reload()}
+            className="rounded-md bg-red-700 px-3 py-1.5 text-sm font-semibold text-white hover:bg-red-600 transition"
+          >
+            Reload App
+          </button>
+        </div>
+      </div>
+    )
+  }
+}
+
+
+
+--- FILE: C:\Users\sergi\Desktop\BachelorDegree\voting-system\frontend\src\components\ErrorMessage.tsx ---
+
+// â”€â”€ ErrorMessage â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// Reusable styled error message block. No logic, pure presentational.
+
+interface ErrorMessageProps {
+  message: string
+  className?: string
+}
+
+export default function ErrorMessage({ message, className = '' }: ErrorMessageProps) {
+  return (
+    <div
+      role="alert"
+      className={`rounded-lg border border-red-700 bg-red-900/40 px-4 py-3 text-sm text-red-300 break-all ${className}`}
+    >
+      <span className="mr-2 font-semibold text-red-400">Error:</span>
+      {message}
+    </div>
+  )
+}
+
+
+
+--- FILE: C:\Users\sergi\Desktop\BachelorDegree\voting-system\frontend\src\components\LoadingSkeletons.tsx ---
+
+interface SkeletonBlockProps {
+  className?: string
+}
+
+function SkeletonBlock({ className = '' }: SkeletonBlockProps) {
+  return <div className={`animate-pulse rounded bg-zinc-800/80 ${className}`} />
+}
+
+export function ElectionLookupSkeleton() {
+  return (
+    <div className="rounded-lg border border-zinc-800 bg-zinc-900/60 p-4 space-y-3">
+      <SkeletonBlock className="h-4 w-28" />
+      <SkeletonBlock className="h-7 w-full" />
+      <SkeletonBlock className="h-9 w-28" />
+    </div>
+  )
+}
+
+export function CandidateCardSkeleton() {
+  return (
+    <div className="rounded-xl border border-zinc-700 bg-zinc-800 p-5 space-y-3">
+      <SkeletonBlock className="h-4 w-20" />
+      <SkeletonBlock className="h-4 w-32" />
+      <SkeletonBlock className="h-4 w-24" />
+      <SkeletonBlock className="h-9 w-full mt-3" />
+    </div>
+  )
+}
+
+export function ElectionDetailsSkeleton() {
+  return (
+    <div className="space-y-6">
+      <div className="rounded-xl border border-zinc-700 bg-zinc-800 p-5 space-y-3">
+        <SkeletonBlock className="h-4 w-24" />
+        <SkeletonBlock className="h-8 w-40" />
+      </div>
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+        <CandidateCardSkeleton />
+        <CandidateCardSkeleton />
+        <CandidateCardSkeleton />
+      </div>
+    </div>
+  )
+}
+
+
+
+--- FILE: C:\Users\sergi\Desktop\BachelorDegree\voting-system\frontend\src\components\NetworkMismatchWarning.tsx ---
+
+interface NetworkMismatchWarningProps {
+  currentChainId: number | null
+  expectedChainId: number
+}
+
+export default function NetworkMismatchWarning({
+  currentChainId,
+  expectedChainId,
+}: NetworkMismatchWarningProps) {
+  if (currentChainId === null || currentChainId === expectedChainId) {
+    return null
+  }
+
+  return (
+    <div className="border-t border-yellow-800 bg-yellow-900/30 px-4 py-2 text-xs text-yellow-200">
+      Network mismatch: connected to chain <span className="font-mono">{currentChainId}</span>, expected{' '}
+      <span className="font-mono">{expectedChainId}</span>. Switch network in wallet.
+    </div>
+  )
+}
+
+
+
+--- FILE: C:\Users\sergi\Desktop\BachelorDegree\voting-system\frontend\src\components\TxBanner.tsx ---
+
+import type { TxState } from '@/types/tx.types'
+
+interface TxBannerProps {
+  txState: TxState
+  className?: string
+  pendingLabel?: string
+  successLabel?: string
+  errorPrefix?: string
+  onReset?: () => void
+  resetLabel?: string
+}
+
+export default function TxBanner({
+  txState,
+  className = '',
+  pendingLabel = 'Transaction submitted â€” waiting for confirmationâ€¦',
+  successLabel = 'Success',
+  errorPrefix,
+  onReset,
+  resetLabel = 'New action',
+}: TxBannerProps) {
+  if (!txState.isPending && !txState.isSuccess && !txState.error) return null
+
+  return (
+    <div className={className}>
+      {txState.isPending && (
+        <div className="flex items-center gap-2 rounded-lg border border-violet-700 bg-violet-900/30 px-4 py-3 text-sm text-violet-300">
+          <span className="inline-block h-4 w-4 animate-spin rounded-full border-2 border-violet-400 border-t-white flex-shrink-0" />
+          {pendingLabel}
+        </div>
+      )}
+
+      {txState.isSuccess && txState.txHash && (
+        <div className="rounded-lg border border-emerald-700 bg-emerald-900/30 px-4 py-3 text-xs text-emerald-300 break-all">
+          âœ“ {successLabel} â€” <span className="font-mono">{txState.txHash}</span>
+          {onReset && (
+            <button onClick={onReset} className="ml-3 underline hover:text-emerald-200">
+              {resetLabel}
+            </button>
+          )}
+        </div>
+      )}
+
+      {txState.error && !txState.isPending && !txState.isSuccess && (
+        <div className="rounded-lg border border-red-800 bg-red-900/20 px-4 py-3 text-xs text-red-400 break-all">
+          {errorPrefix ? `${errorPrefix}: ` : ''}
+          {txState.error}
+        </div>
+      )}
+    </div>
+  )
+}
+
+
+
+--- FILE: C:\Users\sergi\Desktop\BachelorDegree\voting-system\frontend\src\components\WalletGuard.tsx ---
+
+import type { ReactNode } from 'react'
+
+interface WalletGuardProps {
+  isConnected: boolean
+  children: ReactNode
+  message?: string
+  className?: string
+}
+
+export default function WalletGuard({
+  isConnected,
+  children,
+  message = 'Connect your wallet to continue.',
+  className = '',
+}: WalletGuardProps) {
+  if (!isConnected) {
+    return (
+      <div className={`rounded-xl border border-yellow-700 bg-yellow-900/20 px-5 py-4 text-sm text-yellow-300 ${className}`}>
+        âš  {message}
+      </div>
+    )
+  }
+
+  return <>{children}</>
+}
+
+
+
+--- FILE: C:\Users\sergi\Desktop\BachelorDegree\voting-system\frontend\src\contracts\addresses.ts ---
+
+import logger from '@/logger'
+
+const log = logger.withContext('addresses')
+
+export type NetworkName = 'local' | 'private'
+
+export interface ContractAddresses {
+  ElectionManager: string
+  CandidateRegistry: string
+  ResultAggregator: string
+}
+
+const addressMap: Record<NetworkName, ContractAddresses> = {
+  local: {
+    ElectionManager:     import.meta.env.VITE_LOCAL_ELECTION_MANAGER     ?? '',
+    CandidateRegistry:   import.meta.env.VITE_LOCAL_CANDIDATE_REGISTRY    ?? '',
+    ResultAggregator:    import.meta.env.VITE_LOCAL_RESULT_AGGREGATOR     ?? '',
+  },
+  private: {
+    ElectionManager:     import.meta.env.VITE_PRIVATE_ELECTION_MANAGER     ?? '',
+    CandidateRegistry:   import.meta.env.VITE_PRIVATE_CANDIDATE_REGISTRY    ?? '',
+    ResultAggregator:    import.meta.env.VITE_PRIVATE_RESULT_AGGREGATOR     ?? '',
+  },
+}
+
+const network: NetworkName =
+  (import.meta.env.VITE_NETWORK as NetworkName | undefined) ?? 'local'
+
+if (!addressMap[network]) {
+  throw new Error(
+    `Unknown VITE_NETWORK "${network}". Valid options: ${Object.keys(addressMap).join(', ')}`
+  )
+}
+
+export const ADDRESSES: ContractAddresses = addressMap[network]
+
+log.info(`Active network: ${network}`)
+
+// Warn about any contracts whose address was not provided
+const missing = (Object.entries(ADDRESSES) as [string, string][])
+  .filter(([, addr]) => !addr)
+  .map(([name]) => name)
+
+if (missing.length > 0) {
+  log.warn('Missing contract addresses â€” check your .env file', { missing })
+} else {
+  log.success('All contract addresses resolved', ADDRESSES)
+}
+
+
+
+--- FILE: C:\Users\sergi\Desktop\BachelorDegree\voting-system\frontend\src\contracts\contracts.ts ---
+
+import { Contract, type ContractRunner, type InterfaceAbi } from 'ethers'
+
+// ABI imports (Hardhat artifact format â€” we only need the `.abi` array)
+import ElectionManagerArtifact     from '@/abi/ElectionManager.json'
+import BallotArtifact               from '@/abi/Ballot.json'
+import CandidateRegistryArtifact    from '@/abi/CandidateRegistry.json'
+import ResultAggregatorArtifact     from '@/abi/ResultAggregator.json'
+
+// â”€â”€ Factory helpers â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+
+function makeFactory(abi: InterfaceAbi) {
+  return (address: string, runner: ContractRunner): Contract =>
+    new Contract(address, abi, runner)
+}
+
+export const getElectionManager     = makeFactory(ElectionManagerArtifact.abi)
+export const getBallot              = makeFactory(BallotArtifact.abi)
+export const getCandidateRegistry   = makeFactory(CandidateRegistryArtifact.abi)
+export const getResultAggregator    = makeFactory(ResultAggregatorArtifact.abi)
+
+
+
+--- FILE: C:\Users\sergi\Desktop\BachelorDegree\voting-system\frontend\src\features\admin\services\admin.service.ts ---
+
+// â”€â”€ Admin Service (Infrastructure layer â€” write operations) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// All admin-only blockchain writes live here.
+// Receives contract instances and a signer from the ViewModel.
+// Returns typed domain receipts â€” never raw ethers types.
+
+import type { Contract } from 'ethers'
+import type { TxReceipt } from '@/types/tx.types'
+import logger from '@/logger'
+
+const log = logger.withContext('AdminService')
+
+// â”€â”€ Create election â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+
+/**
+ * Deploy a new election on-chain.
+ * @returns The new election ID assigned by the contract.
+ */
+export async function createElection(
+  electionManager: Contract,
+  name: string,
+  shardCount: number,
+): Promise<{ electionId: number; receipt: TxReceipt }> {
+  log.info(`Creating election`, { name, shardCount })
+  try {
+    const tx = await electionManager.createElection(name, BigInt(shardCount))
+    log.info(`createElection tx submitted`, { hash: tx.hash })
+
+    const receipt = await tx.wait()
+    if (!receipt) throw new Error('Receipt was null')
+    if (receipt.status === 0) throw new Error(`Transaction reverted (hash: ${receipt.hash})`)
+
+    // The return value is in the tx's decoded result â€” reconstruct from logs or
+    // use a static call to get the last election ID as a fallback.
+    // ElectionManager.createElection() returns the new electionId (uint256).
+    // In ethers v6 we get it via the receipt's logs or the populated tx result.
+    // We re-query the current count as a robust approach.
+    let electionId = 0
+    try {
+      // The contract emits no dedicated event, but createElection returns the ID.
+      // Use a static call duplicate to get the value from the latest state.
+      const result = await electionManager.createElection.staticCall(name, BigInt(shardCount)).catch(() => null)
+      if (result !== null) electionId = Number(result)
+    } catch {
+      log.warn('Could not resolve exact electionId from staticCall â€” defaulting to 0', { hash: receipt.hash })
+    }
+
+    const txReceipt: TxReceipt = {
+      hash: receipt.hash,
+      blockNumber: receipt.blockNumber,
+      status: receipt.status ?? 1,
+    }
+    log.success(`Election created`, { electionId, hash: receipt.hash })
+    return { electionId, receipt: txReceipt }
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : String(err)
+    log.error(`createElection failed`, { name, error: message })
+    throw err
+  }
+}
+
+// â”€â”€ Start election â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+
+/**
+ * Transition an election from Created â†’ Active.
+ */
+export async function startElection(
+  electionManager: Contract,
+  electionId: number,
+): Promise<TxReceipt> {
+  log.info(`Starting election`, { electionId })
+  try {
+    const tx = await electionManager.startElection(BigInt(electionId))
+    log.info(`startElection tx submitted`, { hash: tx.hash, electionId })
+
+    const receipt = await tx.wait()
+    if (!receipt) throw new Error('Receipt was null')
+    if (receipt.status === 0) throw new Error(`Transaction reverted (hash: ${receipt.hash})`)
+
+    const result: TxReceipt = {
+      hash: receipt.hash,
+      blockNumber: receipt.blockNumber,
+      status: receipt.status ?? 1,
+    }
+    log.success(`Election started`, { electionId, hash: receipt.hash })
+    return result
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : String(err)
+    log.error(`startElection failed`, { electionId, error: message })
+    throw err
+  }
+}
+
+// â”€â”€ Finalize election â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+
+/**
+ * Finalize an election with a ZK proof.
+ * @param proof        - Proof bytes as a hex string (e.g. "0x...")
+ * @param publicInputs - Public inputs bytes as a hex string (e.g. "0x...")
+ */
+export async function finalizeElection(
+  electionManager: Contract,
+  electionId: number,
+  proof: string,
+  publicInputs: string,
+): Promise<TxReceipt> {
+  log.info(`Finalizing election`, { electionId })
+  try {
+    const tx = await electionManager.finalizeElection(
+      BigInt(electionId),
+      proof,
+      publicInputs,
+    )
+    log.info(`finalizeElection tx submitted`, { hash: tx.hash, electionId })
+
+    const receipt = await tx.wait()
+    if (!receipt) throw new Error('Receipt was null')
+    if (receipt.status === 0) throw new Error(`Transaction reverted (hash: ${receipt.hash})`)
+
+    const result: TxReceipt = {
+      hash: receipt.hash,
+      blockNumber: receipt.blockNumber,
+      status: receipt.status ?? 1,
+    }
+    log.success(`Election finalized`, { electionId, hash: receipt.hash })
+    return result
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : String(err)
+    log.error(`finalizeElection failed`, { electionId, error: message })
+    throw err
+  }
+}
+
+
+
+--- FILE: C:\Users\sergi\Desktop\BachelorDegree\voting-system\frontend\src\features\admin\viewmodels\useAdminViewModel.ts ---
+
+// â”€â”€ useAdminViewModel â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ViewModel for AdminPage.
+// Orchestrates all admin write operations: createElection, startElection,
+// finalizeElection. Each action has its own isolated TxState so the UI can
+// track all three independently.
+// No JSX, no contract calls â€” delegates to admin.service.ts.
+
+import { useState, useCallback } from 'react'
+import { useContracts } from '@/web3/useContracts'
+import { useWallet } from '@/web3/useWallet'
+import {
+  createElection as svcCreateElection,
+  startElection as svcStartElection,
+  finalizeElection as svcFinalizeElection,
+} from '../services/admin.service'
+import type { TxState } from '@/types/tx.types'
+import { INITIAL_TX_STATE } from '@/types/tx.types'
+import logger from '@/logger'
+
+const log = logger.withContext('useAdminViewModel')
+
+// â”€â”€ Form input shapes â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+
+export interface CreateElectionForm {
+  name: string
+  shardCount: string
+}
+
+export interface StartElectionForm {
+  electionId: string
+}
+
+export interface FinalizeElectionForm {
+  electionId: string
+  proof: string
+  publicInputs: string
+}
+
+// â”€â”€ ViewModel public shape â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+
+export interface AdminViewModel {
+  isWalletConnected: boolean
+
+  // â”€â”€ Create Election â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+  createForm: CreateElectionForm
+  setCreateForm: (form: Partial<CreateElectionForm>) => void
+  submitCreate: () => Promise<void>
+  createTx: TxState
+  /** Election ID returned by the last successful create */
+  createdElectionId: number | null
+  resetCreate: () => void
+
+  // â”€â”€ Start Election â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+  startForm: StartElectionForm
+  setStartForm: (form: Partial<StartElectionForm>) => void
+  submitStart: () => Promise<void>
+  startTx: TxState
+  resetStart: () => void
+
+  // â”€â”€ Finalize Election â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+  finalizeForm: FinalizeElectionForm
+  setFinalizeForm: (form: Partial<FinalizeElectionForm>) => void
+  submitFinalize: () => Promise<void>
+  finalizeTx: TxState
+  resetFinalize: () => void
+}
+
+// â”€â”€ Hook implementation â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+
+export function useAdminViewModel(): AdminViewModel {
+  const { electionManager } = useContracts()
+  const { signer, account } = useWallet()
+
+  // â”€â”€ Create Election state â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+  const [createForm, setCreateFormState] = useState<CreateElectionForm>({ name: '', shardCount: '1' })
+  const [createTx, setCreateTx] = useState<TxState>(INITIAL_TX_STATE)
+  const [createdElectionId, setCreatedElectionId] = useState<number | null>(null)
+
+  // â”€â”€ Start Election state â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+  const [startForm, setStartFormState] = useState<StartElectionForm>({ electionId: '' })
+  const [startTx, setStartTx] = useState<TxState>(INITIAL_TX_STATE)
+
+  // â”€â”€ Finalize Election state â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+  const [finalizeForm, setFinalizeFormState] = useState<FinalizeElectionForm>({
+    electionId: '',
+    proof: '0x',
+    publicInputs: '0x',
+  })
+  const [finalizeTx, setFinalizeTx] = useState<TxState>(INITIAL_TX_STATE)
+
+  // â”€â”€ Guard: must have signer â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+  function requireSigner(label: string): boolean {
+    if (!signer) {
+      const msg = 'Wallet not connected â€” please connect MetaMask'
+      log.warn(`${label}: ${msg}`)
+      return false
+    }
+    return true
+  }
+
+  // â”€â”€ setForm helpers â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+  const setCreateForm = useCallback((patch: Partial<CreateElectionForm>) => {
+    setCreateFormState((prev) => ({ ...prev, ...patch }))
+  }, [])
+
+  const setStartForm = useCallback((patch: Partial<StartElectionForm>) => {
+    setStartFormState((prev) => ({ ...prev, ...patch }))
+  }, [])
+
+  const setFinalizeForm = useCallback((patch: Partial<FinalizeElectionForm>) => {
+    setFinalizeFormState((prev) => ({ ...prev, ...patch }))
+  }, [])
+
+  // â”€â”€ submitCreate â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+  const submitCreate = useCallback(async () => {
+    if (!requireSigner('submitCreate')) {
+      setCreateTx({ status: 'error', isPending: false, isSuccess: false, txHash: null, error: 'Wallet not connected' })
+      return
+    }
+    if (!createForm.name.trim()) {
+      setCreateTx({ status: 'error', isPending: false, isSuccess: false, txHash: null, error: 'Election name is required' })
+      return
+    }
+    const shards = parseInt(createForm.shardCount, 10)
+    if (isNaN(shards) || shards < 1) {
+      setCreateTx({ status: 'error', isPending: false, isSuccess: false, txHash: null, error: 'Shard count must be â‰¥ 1' })
+      return
+    }
+
+    log.info('submitCreate triggered', { name: createForm.name, shardCount: shards })
+    setCreateTx({ status: 'pending', isPending: true, isSuccess: false, txHash: null, error: null })
+    setCreatedElectionId(null)
+
+    try {
+      // Use electionManager with signer attached via useContracts (signer-preferred runner)
+      const { electionId, receipt } = await svcCreateElection(electionManager, createForm.name.trim(), shards)
+      setCreatedElectionId(electionId)
+      setCreateTx({ status: 'success', isPending: false, isSuccess: true, txHash: receipt.hash, error: null })
+      log.success('Election created via VM', { electionId, hash: receipt.hash })
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err)
+      log.error('submitCreate failed', { error: message })
+      setCreateTx({ status: 'error', isPending: false, isSuccess: false, txHash: null, error: message })
+    }
+  }, [electionManager, createForm, signer]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // â”€â”€ submitStart â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+  const submitStart = useCallback(async () => {
+    if (!requireSigner('submitStart')) {
+      setStartTx({ status: 'error', isPending: false, isSuccess: false, txHash: null, error: 'Wallet not connected' })
+      return
+    }
+    const id = parseInt(startForm.electionId, 10)
+    if (isNaN(id) || id < 0) {
+      setStartTx({ status: 'error', isPending: false, isSuccess: false, txHash: null, error: 'Invalid election ID' })
+      return
+    }
+
+    log.info('submitStart triggered', { electionId: id })
+    setStartTx({ status: 'pending', isPending: true, isSuccess: false, txHash: null, error: null })
+
+    try {
+      const receipt = await svcStartElection(electionManager, id)
+      setStartTx({ status: 'success', isPending: false, isSuccess: true, txHash: receipt.hash, error: null })
+      log.success('Election started via VM', { electionId: id, hash: receipt.hash })
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err)
+      log.error('submitStart failed', { error: message })
+      setStartTx({ status: 'error', isPending: false, isSuccess: false, txHash: null, error: message })
+    }
+  }, [electionManager, startForm, signer]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // â”€â”€ submitFinalize â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+  const submitFinalize = useCallback(async () => {
+    if (!requireSigner('submitFinalize')) {
+      setFinalizeTx({ status: 'error', isPending: false, isSuccess: false, txHash: null, error: 'Wallet not connected' })
+      return
+    }
+    const id = parseInt(finalizeForm.electionId, 10)
+    if (isNaN(id) || id < 0) {
+      setFinalizeTx({ status: 'error', isPending: false, isSuccess: false, txHash: null, error: 'Invalid election ID' })
+      return
+    }
+
+    log.info('submitFinalize triggered', { electionId: id })
+    setFinalizeTx({ status: 'pending', isPending: true, isSuccess: false, txHash: null, error: null })
+
+    try {
+      const receipt = await svcFinalizeElection(
+        electionManager,
+        id,
+        finalizeForm.proof || '0x',
+        finalizeForm.publicInputs || '0x',
+      )
+      setFinalizeTx({ status: 'success', isPending: false, isSuccess: true, txHash: receipt.hash, error: null })
+      log.success('Election finalized via VM', { electionId: id, hash: receipt.hash })
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err)
+      log.error('submitFinalize failed', { error: message })
+      setFinalizeTx({ status: 'error', isPending: false, isSuccess: false, txHash: null, error: message })
+    }
+  }, [electionManager, finalizeForm, signer]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // â”€â”€ reset helpers â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+  const resetCreate = useCallback(() => {
+    setCreateTx(INITIAL_TX_STATE)
+    setCreatedElectionId(null)
+  }, [])
+  const resetStart = useCallback(() => setStartTx(INITIAL_TX_STATE), [])
+  const resetFinalize = useCallback(() => setFinalizeTx(INITIAL_TX_STATE), [])
+
+  return {
+    isWalletConnected: !!account,
+    createForm, setCreateForm, submitCreate, createTx, createdElectionId, resetCreate,
+    startForm, setStartForm, submitStart, startTx, resetStart,
+    finalizeForm, setFinalizeForm, submitFinalize, finalizeTx, resetFinalize,
+  }
+}
+
+
+
+--- FILE: C:\Users\sergi\Desktop\BachelorDegree\voting-system\frontend\src\features\admin\views\AdminPage.tsx ---
+
+// â”€â”€ AdminPage (View) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// Route: "/admin"
+// Pure UI â€” consumes useAdminViewModel. No direct contract calls.
+// Three independent action panels: Create Election, Start Election, Finalize Election.
+
+import { useAdminViewModel } from '../viewmodels/useAdminViewModel'
+import TxBanner from '@/components/TxBanner'
+import WalletGuard from '@/components/WalletGuard'
+
+// â”€â”€ Main view â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+export default function AdminPage() {
+  const vm = useAdminViewModel()
+
+  return (
+    <div className="space-y-8 max-w-2xl">
+      <div>
+        <h1 className="text-2xl font-bold text-white">Admin Panel</h1>
+        <p className="mt-1 text-sm text-zinc-400">
+          Manage elections on-chain. All write actions require a connected wallet with admin
+          privileges.
+        </p>
+      </div>
+
+      <WalletGuard isConnected={vm.isWalletConnected} message="Connect your wallet to use admin actions.">
+      {/* â”€â”€ 1. Create Election â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ */}
+      <section className="rounded-xl border border-zinc-700 bg-zinc-800 p-6 space-y-4">
+        <h2 className="text-base font-semibold text-white">Create Election</h2>
+
+        <div className="space-y-3">
+          <div className="space-y-1">
+            <label className="block text-xs text-zinc-400">Election Name</label>
+            <input
+              type="text"
+              value={vm.createForm.name}
+              onChange={e => vm.setCreateForm({ name: e.target.value })}
+              placeholder="General Election 2025"
+              className="w-full rounded-lg border border-zinc-600 bg-zinc-700 px-3 py-2 text-sm text-white placeholder-zinc-500 focus:border-violet-500 focus:outline-none"
+            />
+          </div>
+          <div className="space-y-1">
+            <label className="block text-xs text-zinc-400">Shard Count</label>
+            <input
+              type="number"
+              min={1}
+              value={vm.createForm.shardCount}
+              onChange={e => vm.setCreateForm({ shardCount: e.target.value })}
+              placeholder="1"
+              className="w-full rounded-lg border border-zinc-600 bg-zinc-700 px-3 py-2 text-sm text-white placeholder-zinc-500 focus:border-violet-500 focus:outline-none"
+            />
+          </div>
+        </div>
+
+        <button
+          onClick={vm.submitCreate}
+          disabled={vm.createTx.isPending || !vm.isWalletConnected}
+          className="w-full rounded-lg bg-violet-700 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-violet-600 disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          {vm.createTx.isPending ? 'Creatingâ€¦' : 'Create Election'}
+        </button>
+
+        {vm.createTx.isSuccess && vm.createdElectionId !== null && (
+          <p className="text-xs text-emerald-400">
+            New election ID:{' '}
+            <span className="font-mono font-bold">{vm.createdElectionId}</span>
+          </p>
+        )}
+
+        <TxBanner txState={vm.createTx} onReset={vm.resetCreate} className="mt-3" />
+      </section>
+
+      {/* â”€â”€ 2. Start Election â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ */}
+      <section className="rounded-xl border border-zinc-700 bg-zinc-800 p-6 space-y-4">
+        <h2 className="text-base font-semibold text-white">Start Election</h2>
+
+        <div className="space-y-1">
+          <label className="block text-xs text-zinc-400">Election ID</label>
+          <input
+            type="number"
+            min={0}
+            value={vm.startForm.electionId}
+            onChange={e => vm.setStartForm({ electionId: e.target.value })}
+            placeholder="0"
+            className="w-full rounded-lg border border-zinc-600 bg-zinc-700 px-3 py-2 text-sm text-white placeholder-zinc-500 focus:border-violet-500 focus:outline-none"
+          />
+        </div>
+
+        <button
+          onClick={vm.submitStart}
+          disabled={vm.startTx.isPending || !vm.isWalletConnected}
+          className="w-full rounded-lg bg-sky-700 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-sky-600 disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          {vm.startTx.isPending ? 'Startingâ€¦' : 'Start Election'}
+        </button>
+
+        <TxBanner txState={vm.startTx} onReset={vm.resetStart} className="mt-3" />
+      </section>
+
+      {/* â”€â”€ 3. Finalize Election â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ */}
+      <section className="rounded-xl border border-zinc-700 bg-zinc-800 p-6 space-y-4">
+        <h2 className="text-base font-semibold text-white">Finalize Election</h2>
+
+        <div className="space-y-3">
+          <div className="space-y-1">
+            <label className="block text-xs text-zinc-400">Election ID</label>
+            <input
+              type="number"
+              min={0}
+              value={vm.finalizeForm.electionId}
+              onChange={e => vm.setFinalizeForm({ electionId: e.target.value })}
+              placeholder="0"
+              className="w-full rounded-lg border border-zinc-600 bg-zinc-700 px-3 py-2 text-sm text-white placeholder-zinc-500 focus:border-violet-500 focus:outline-none"
+            />
+          </div>
+          <div className="space-y-1">
+            <label className="block text-xs text-zinc-400">Proof (hex bytes)</label>
+            <textarea
+              rows={3}
+              value={vm.finalizeForm.proof}
+              onChange={e => vm.setFinalizeForm({ proof: e.target.value })}
+              placeholder="0xâ€¦"
+              className="w-full rounded-lg border border-zinc-600 bg-zinc-700 px-3 py-2 text-sm font-mono text-white placeholder-zinc-500 focus:border-violet-500 focus:outline-none resize-none"
+            />
+          </div>
+          <div className="space-y-1">
+            <label className="block text-xs text-zinc-400">Public Inputs (hex bytes)</label>
+            <textarea
+              rows={3}
+              value={vm.finalizeForm.publicInputs}
+              onChange={e => vm.setFinalizeForm({ publicInputs: e.target.value })}
+              placeholder="0xâ€¦"
+              className="w-full rounded-lg border border-zinc-600 bg-zinc-700 px-3 py-2 text-sm font-mono text-white placeholder-zinc-500 focus:border-violet-500 focus:outline-none resize-none"
+            />
+          </div>
+        </div>
+
+        <button
+          onClick={vm.submitFinalize}
+          disabled={vm.finalizeTx.isPending || !vm.isWalletConnected}
+          className="w-full rounded-lg bg-emerald-700 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-emerald-600 disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          {vm.finalizeTx.isPending ? 'Finalizingâ€¦' : 'Finalize Election'}
+        </button>
+
+        <TxBanner txState={vm.finalizeTx} onReset={vm.resetFinalize} className="mt-3" />
+      </section>
+      </WalletGuard>
+    </div>
+  )
+}
+
+
+
+--- FILE: C:\Users\sergi\Desktop\BachelorDegree\voting-system\frontend\src\features\elections\models\candidate.types.ts ---
+
+// â”€â”€ Domain model: Candidate â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// No ethers types, no React. Pure domain shape.
+
+export interface Candidate {
+  /** On-chain candidate ID */
+  id: number
+  /** Political party name */
+  party: string
+  /** Array of candidate names on the list (ordered) */
+  names: string[]
+  /** Aggregated vote total for this candidate in a given election */
+  totalVotes: number
+}
+
+
+
+--- FILE: C:\Users\sergi\Desktop\BachelorDegree\voting-system\frontend\src\features\elections\models\election.types.ts ---
+
+// â”€â”€ Domain model: Election â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// No ethers types, no React. Pure domain shape.
+
+export type ElectionState = 'Created' | 'Active' | 'Finalized' | 'Unknown'
+
+export interface Election {
+  /** On-chain election ID */
+  id: number
+  /** Human-readable state label */
+  state: ElectionState
+  /** Raw uint8 value returned by the contract (0 / 1 / 2) */
+  stateRaw: number
+}
+
+
+
+--- FILE: C:\Users\sergi\Desktop\BachelorDegree\voting-system\frontend\src\features\elections\services\elections.service.ts ---
+
+// â”€â”€ Elections Service (Infrastructure layer) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// All blockchain reads live here.
+// Accepts contract instances from useContracts â€” no React, no UI logic.
+// Returns typed domain models, never raw ethers types.
+
+import type { Contract, ContractRunner } from 'ethers'
+import type { Election, ElectionState } from '../models/election.types'
+import type { Candidate } from '../models/candidate.types'
+import type { TxReceipt } from '@/types/tx.types'
+import { getBallot } from '@/contracts/contracts'
+import logger from '@/logger'
+
+const log = logger.withContext('ElectionsService')
+
+// â”€â”€ Helpers â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+
+function mapElectionState(raw: number): ElectionState {
+  switch (raw) {
+    case 0: return 'Created'
+    case 1: return 'Active'
+    case 2: return 'Finalized'
+    default: return 'Unknown'
+  }
+}
+
+// â”€â”€ Election state â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+
+/**
+ * Fetch the on-chain state for a single election.
+ * @param electionManager - ElectionManager contract instance
+ * @param id              - Election ID (>= 0)
+ */
+export async function fetchElectionState(
+  electionManager: Contract,
+  id: number,
+): Promise<Election> {
+  log.info(`Fetching election state`, { electionId: id })
+  try {
+    const raw: bigint = await electionManager.getElectionState(BigInt(id))
+    const stateRaw = Number(raw)
+    const state = mapElectionState(stateRaw)
+    const election: Election = { id, state, stateRaw }
+    log.success(`Election state fetched`, { electionId: id, state, stateRaw })
+    return election
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : String(err)
+    log.error(`Failed to fetch election state`, { electionId: id, error: message })
+    throw err
+  }
+}
+
+// â”€â”€ Candidates â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+
+/**
+ * Fetch all candidates for an election, enriched with party, names and total votes.
+ * @param candidateRegistry - CandidateRegistry contract instance
+ * @param resultAggregator  - ResultAggregator contract instance
+ * @param electionId        - Election ID
+ */
+export async function fetchElectionCandidates(
+  candidateRegistry: Contract,
+  resultAggregator: Contract,
+  electionId: number,
+): Promise<Candidate[]> {
+  log.info(`Fetching candidates for election`, { electionId })
+
+  try {
+    // 1. Get list of candidate IDs registered for this election
+    const rawIds: bigint[] = await candidateRegistry.getCandidates(BigInt(electionId))
+    const ids = rawIds.map(Number)
+    log.info(`Candidate IDs retrieved`, { electionId, count: ids.length, ids })
+
+    if (ids.length === 0) {
+      log.warn(`No candidates found for election`, { electionId })
+      return []
+    }
+
+    // 2. Fetch party, names, and vote totals in parallel for each candidate
+    const candidates: Candidate[] = await Promise.all(
+      ids.map(async (candidateId): Promise<Candidate> => {
+        const [party, names, totalVotesBigInt] = await Promise.all([
+          candidateRegistry.getParty(BigInt(candidateId)) as Promise<string>,
+          candidateRegistry.getCandidateNames(BigInt(candidateId)) as Promise<string[]>,
+          resultAggregator.getTotalVotes(
+            BigInt(electionId),
+            BigInt(candidateId),
+          ) as Promise<bigint>,
+        ])
+
+        const totalVotes = Number(totalVotesBigInt)
+        log.info(`Candidate data fetched`, { electionId, candidateId, party, totalVotes })
+
+        return { id: candidateId, party, names, totalVotes }
+      }),
+    )
+
+    log.success(`All candidates fetched`, { electionId, count: candidates.length })
+    return candidates
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : String(err)
+    log.error(`Failed to fetch candidates`, { electionId, error: message })
+    throw err
+  }
+}
+
+// â”€â”€ Combined election details â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+
+export interface ElectionDetails {
+  election: Election
+  candidates: Candidate[]
+}
+
+/**
+ * Fetch full election details: state + candidates + votes.
+ */
+export async function fetchElectionDetails(
+  electionManager: Contract,
+  candidateRegistry: Contract,
+  resultAggregator: Contract,
+  electionId: number,
+): Promise<ElectionDetails> {
+  log.info(`Fetching full election details`, { electionId })
+
+  const [election, candidates] = await Promise.all([
+    fetchElectionState(electionManager, electionId),
+    fetchElectionCandidates(candidateRegistry, resultAggregator, electionId),
+  ])
+
+  log.success(`Election details complete`, {
+    electionId,
+    state: election.state,
+    candidateCount: candidates.length,
+  })
+
+  return { election, candidates }
+}
+
+// â”€â”€ Ballot address â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+
+/**
+ * Resolve the deployed Ballot contract address for an election shard.
+ * @param electionManager - ElectionManager contract instance
+ * @param electionId      - Election ID
+ * @param shardId         - Shard index (default 0)
+ */
+export async function fetchBallotAddress(
+  electionManager: Contract,
+  electionId: number,
+  shardId = 0,
+): Promise<string> {
+  log.info(`Fetching ballot address`, { electionId, shardId })
+  try {
+    const address: string = await electionManager.getBallot(
+      BigInt(electionId),
+      BigInt(shardId),
+    )
+    log.success(`Ballot address resolved`, { electionId, shardId, address })
+    return address
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : String(err)
+    log.error(`Failed to fetch ballot address`, { electionId, shardId, error: message })
+    throw err
+  }
+}
+
+// â”€â”€ Cast vote â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+
+/**
+ * Submit a vote to a specific Ballot contract.
+ * Waits for the transaction to be mined and returns a typed receipt.
+ *
+ * @param ballotAddress - Address of the deployed Ballot contract
+ * @param runner        - Signer (must be a wallet signer for write operations)
+ * @param index         - Voter's index in the Merkle tree
+ * @param voterHash     - Voter's leaf hash (bytes32 hex string)
+ * @param proof         - Merkle proof path (array of bytes32 hex strings)
+ * @param candidateId   - Candidate ID to vote for
+ */
+export async function castVote(
+  ballotAddress: string,
+  runner: ContractRunner,
+  index: number,
+  voterHash: string,
+  proof: string[],
+  candidateId: number,
+): Promise<TxReceipt> {
+  log.info(`Submitting vote`, { ballotAddress, index, candidateId })
+
+  const ballot = getBallot(ballotAddress, runner)
+
+  try {
+    const tx = await ballot.castVote(
+      BigInt(index),
+      voterHash,
+      proof,
+      BigInt(candidateId),
+    )
+    log.info(`Vote tx submitted â€” awaiting confirmation`, { hash: tx.hash, candidateId })
+
+    const receipt = await tx.wait()
+    if (!receipt) throw new Error('Transaction receipt was null â€” may have been dropped')
+
+    const result: TxReceipt = {
+      hash: receipt.hash,
+      blockNumber: receipt.blockNumber,
+      status: receipt.status ?? 0,
+    }
+
+    if (result.status === 0) {
+      log.error(`Vote transaction reverted`, { hash: result.hash, candidateId })
+      throw new Error(`Transaction reverted (hash: ${result.hash})`)
+    }
+
+    log.success(`Vote confirmed`, { hash: result.hash, blockNumber: result.blockNumber, candidateId })
+    return result
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : String(err)
+    log.error(`castVote failed`, { ballotAddress, candidateId, error: message })
+    throw err
+  }
+}
+
+
+
+--- FILE: C:\Users\sergi\Desktop\BachelorDegree\voting-system\frontend\src\features\elections\services\proof.service.ts ---
+
+import logger from '@/logger'
+
+const log = logger.withContext('ProofService')
+
+export interface GeneratedProof {
+  index: number
+  voterHash: string
+  proof: string[]
+}
+
+interface GenerateProofPayload {
+  electionId: number
+  voterAddress: string
+}
+
+const BACKEND_BASE_URL = import.meta.env.VITE_BACKEND_URL ?? 'http://localhost:4000'
+
+export async function generateProof(
+  electionId: number,
+  voterAddress: string,
+): Promise<GeneratedProof> {
+  const payload: GenerateProofPayload = { electionId, voterAddress }
+  const endpoint = `${BACKEND_BASE_URL}/generate-proof`
+
+  log.info('Requesting proof from backend', { endpoint, payload })
+
+  const response = await fetch(endpoint, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify(payload),
+  })
+
+  const responseBody = (await response.json().catch(() => null)) as
+    | { message?: string; details?: unknown }
+    | GeneratedProof
+    | null
+
+  if (!response.ok) {
+    const message =
+      responseBody && 'message' in responseBody && typeof responseBody.message === 'string'
+        ? responseBody.message
+        : `Proof service error (${response.status})`
+
+    log.error('Proof request failed', {
+      payload,
+      status: response.status,
+      responseBody,
+    })
+    throw new Error(message)
+  }
+
+  const proofData = responseBody as GeneratedProof
+
+  if (
+    typeof proofData?.index !== 'number' ||
+    typeof proofData?.voterHash !== 'string' ||
+    !Array.isArray(proofData?.proof)
+  ) {
+    log.error('Invalid proof response shape', { payload, responseBody: proofData })
+    throw new Error('Invalid proof response from backend')
+  }
+
+  log.success('Proof generated successfully', {
+    electionId,
+    voterAddress,
+    index: proofData.index,
+    proofLength: proofData.proof.length,
+  })
+
+  return proofData
+}
+
+
+
+--- FILE: C:\Users\sergi\Desktop\BachelorDegree\voting-system\frontend\src\features\elections\viewmodels\useElectionDetailsViewModel.ts ---
+
+// â”€â”€ useElectionDetailsViewModel â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ViewModel for ElectionDetailsPage.
+// Reads election ID from the route, orchestrates service calls for full details.
+// Exposes clean, view-friendly properties â€” no ethers types, no contract logic.
+
+import { useState, useEffect, useCallback } from 'react'
+import { type Log, id } from 'ethers'
+import { useContracts } from '@/web3/useContracts'
+import { fetchElectionDetails, fetchBallotAddress } from '../services/elections.service'
+import type { Election } from '../models/election.types'
+import type { Candidate } from '../models/candidate.types'
+import logger from '@/logger'
+
+const log = logger.withContext('useElectionDetailsViewModel')
+
+export interface ElectionDetailsViewModel {
+  /** The resolved election domain model, null while loading */
+  election: Election | null
+  /** All candidates for this election, empty while loading */
+  candidates: Candidate[]
+  /** Resolved ballot contract address for shard 0, null while loading */
+  ballotAddress: string | null
+  /** True while any contract call is in flight */
+  isLoading: boolean
+  /** Error message if any call failed, null otherwise */
+  error: string | null
+}
+
+const TOPIC_VOTE_CAST = id('VoteCast(address,uint256)')
+const TOPIC_ELECTION_STARTED = id('ElectionStarted(uint256)')
+const TOPIC_ELECTION_FINALIZED = id('ElectionFinalized(uint256)')
+
+function parseIndexedElectionId(log: Log): number | null {
+  const maybeTopic = log.topics[1]
+  if (!maybeTopic) return null
+
+  try {
+    return Number(BigInt(maybeTopic))
+  } catch {
+    return null
+  }
+}
+
+export function useElectionDetailsViewModel(electionId: number): ElectionDetailsViewModel {
+  const { electionManager, candidateRegistry, resultAggregator, eventProvider } = useContracts()
+
+  const [election, setElection] = useState<Election | null>(null)
+  const [candidates, setCandidates] = useState<Candidate[]>([])
+  const [ballotAddress, setBallotAddress] = useState<string | null>(null)
+  const [isLoading, setIsLoading] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  const refreshElectionDetails = useCallback(
+    async (mode: 'initial' | 'event') => {
+      if (isNaN(electionId) || electionId < 0) {
+        const msg = `Invalid election ID: ${electionId}`
+        log.warn(msg, { electionId })
+        setError(msg)
+        return
+      }
+
+      const isInitial = mode === 'initial'
+
+      if (isInitial) {
+        setIsLoading(true)
+        setError(null)
+        setElection(null)
+        setCandidates([])
+        setBallotAddress(null)
+      }
+
+      try {
+        const [details, ballot] = await Promise.all([
+          fetchElectionDetails(
+            electionManager,
+            candidateRegistry,
+            resultAggregator,
+            electionId,
+          ),
+          fetchBallotAddress(electionManager, electionId, 0).catch((err: unknown) => {
+            const msg = err instanceof Error ? err.message : String(err)
+            log.warn(`Could not resolve ballot address (non-fatal)`, { electionId, error: msg })
+            return null
+          }),
+        ])
+
+        setElection(details.election)
+        setCandidates(details.candidates)
+        setBallotAddress(ballot)
+
+        if (isInitial) {
+          log.success(`Election details ready`, {
+            electionId,
+            state: details.election.state,
+            candidateCount: details.candidates.length,
+            ballotAddress: ballot,
+          })
+        } else {
+          log.info('Election details refreshed from event', {
+            electionId,
+            state: details.election.state,
+            candidateCount: details.candidates.length,
+            ballotAddress: ballot,
+          })
+        }
+      } catch (err: unknown) {
+        const message = err instanceof Error ? err.message : String(err)
+        log.error(`Failed to fetch election details`, { electionId, error: message, mode })
+        setError(message)
+      } finally {
+        if (isInitial) {
+          setIsLoading(false)
+        }
+      }
+    },
+    [electionId, electionManager, candidateRegistry, resultAggregator],
+  )
+
+  useEffect(() => {
+    if (isNaN(electionId) || electionId < 0) {
+      const msg = `Invalid election ID: ${electionId}`
+      log.warn(msg, { electionId })
+      setError(msg)
+      return
+    }
+
+    async function load() {
+      log.info(`Fetching election details on mount/id-change`, { electionId })
+      await refreshElectionDetails('initial')
+    }
+
+    void load()
+
+    return () => {
+      log.info('useElectionDetailsViewModel cleanup â€” initial load effect', { electionId })
+    }
+  }, [electionId, refreshElectionDetails])
+
+  useEffect(() => {
+    if (isNaN(electionId) || electionId < 0) {
+      return
+    }
+
+    const electionManagerAddress = String(electionManager.target)
+    const electionFilterStarted = { address: electionManagerAddress, topics: [TOPIC_ELECTION_STARTED] }
+    const electionFilterFinalized = { address: electionManagerAddress, topics: [TOPIC_ELECTION_FINALIZED] }
+
+    const onElectionStarted = (logEvent: Log) => {
+      const eventElectionId = parseIndexedElectionId(logEvent)
+      if (eventElectionId !== null && eventElectionId !== electionId) return
+
+      log.info('ElectionStarted event received â€” refreshing state and totals', {
+        electionId,
+        txHash: logEvent.transactionHash,
+      })
+      void refreshElectionDetails('event')
+    }
+
+    const onElectionFinalized = (logEvent: Log) => {
+      const eventElectionId = parseIndexedElectionId(logEvent)
+      if (eventElectionId !== null && eventElectionId !== electionId) return
+
+      log.info('ElectionFinalized event received â€” refreshing state and totals', {
+        electionId,
+        txHash: logEvent.transactionHash,
+      })
+      void refreshElectionDetails('event')
+    }
+
+    eventProvider.on(electionFilterStarted, onElectionStarted)
+    eventProvider.on(electionFilterFinalized, onElectionFinalized)
+
+    const ballotFilter = ballotAddress
+      ? { address: ballotAddress, topics: [TOPIC_VOTE_CAST] }
+      : null
+
+    const onVoteCast = (logEvent: Log) => {
+      log.info('VoteCast event received â€” refreshing state and totals', {
+        electionId,
+        ballotAddress,
+        txHash: logEvent.transactionHash,
+      })
+      void refreshElectionDetails('event')
+    }
+
+    if (ballotFilter) {
+      eventProvider.on(ballotFilter, onVoteCast)
+    }
+
+    return () => {
+      eventProvider.off(electionFilterStarted, onElectionStarted)
+      eventProvider.off(electionFilterFinalized, onElectionFinalized)
+      if (ballotFilter) {
+        eventProvider.off(ballotFilter, onVoteCast)
+      }
+
+      log.info('useElectionDetailsViewModel cleanup â€” event listeners removed', { electionId })
+    }
+  }, [electionId, electionManager, ballotAddress, eventProvider, refreshElectionDetails])
+
+  return { election, candidates, ballotAddress, isLoading, error }
+}
+
+
+
+--- FILE: C:\Users\sergi\Desktop\BachelorDegree\voting-system\frontend\src\features\elections\viewmodels\useElectionListViewModel.ts ---
+
+// â”€â”€ useElectionListViewModel â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ViewModel for the ElectionsPage.
+// Orchestrates user input + service call + state management.
+// Exposes only clean, view-friendly properties to the UI layer.
+
+import { useState, useCallback } from 'react'
+import { useContracts } from '@/web3/useContracts'
+import { fetchElectionState } from '../services/elections.service'
+import type { Election } from '../models/election.types'
+import logger from '@/logger'
+
+const log = logger.withContext('useElectionListViewModel')
+
+export interface ElectionListViewModel {
+  /** Current value of the election ID input */
+  electionIdInput: string
+  /** Update the input value */
+  setElectionIdInput: (value: string) => void
+  /** Trigger load â€” calls the service */
+  load: () => Promise<void>
+  /** Fetched election, null if not loaded yet */
+  election: Election | null
+  /** True while the contract call is in flight */
+  isLoading: boolean
+  /** Error message string if the call failed, null otherwise */
+  error: string | null
+}
+
+export function useElectionListViewModel(): ElectionListViewModel {
+  const { electionManager } = useContracts()
+
+  const [electionIdInput, setElectionIdInput] = useState<string>('1')
+  const [election, setElection] = useState<Election | null>(null)
+  const [isLoading, setIsLoading] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  const load = useCallback(async () => {
+    const parsed = parseInt(electionIdInput, 10)
+    if (isNaN(parsed) || parsed < 0) {
+      const msg = `Invalid election ID: "${electionIdInput}"`
+      log.warn(msg, { electionIdInput })
+      setError(msg)
+      return
+    }
+
+    log.info(`Loading election state from UI action`, { electionId: parsed })
+    setIsLoading(true)
+    setError(null)
+    setElection(null)
+
+    try {
+      const result = await fetchElectionState(electionManager, parsed)
+      setElection(result)
+      log.success(`Election loaded successfully`, { electionId: parsed, state: result.state })
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err)
+      log.error(`Failed to load election`, { electionId: parsed, error: message })
+      setError(message)
+    } finally {
+      setIsLoading(false)
+    }
+  }, [electionManager, electionIdInput])
+
+  return {
+    electionIdInput,
+    setElectionIdInput,
+    load,
+    election,
+    isLoading,
+    error,
+  }
+}
+
+
+
+--- FILE: C:\Users\sergi\Desktop\BachelorDegree\voting-system\frontend\src\features\elections\viewmodels\useVoteViewModel.ts ---
+
+// â”€â”€ useVoteViewModel â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ViewModel for the voting action on ElectionDetailsPage.
+// One instance per page â€” tracks which candidate is being voted for,
+// voter credentials (index / hash / proof), and the full tx lifecycle.
+// No JSX, no contract calls â€” delegates entirely to elections.service.ts.
+
+import { useState, useCallback } from 'react'
+import { useWallet } from '@/web3/useWallet'
+import { castVote } from '../services/elections.service'
+import { generateProof } from '../services/proof.service'
+import type { TxState } from '@/types/tx.types'
+import { INITIAL_TX_STATE } from '@/types/tx.types'
+import logger from '@/logger'
+
+const log = logger.withContext('useVoteViewModel')
+
+// â”€â”€ ViewModel public shape â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+
+export interface VoteViewModel {
+  /** Submit a vote for the given candidateId using backend-generated proof */
+  vote: (candidateId: number) => Promise<void>
+  /** Reset vote states */
+  reset: () => void
+
+  /** Proof generation state (separate from tx state) */
+  isGeneratingProof: boolean
+  pendingProofCandidateId: number | null
+  proofError: string | null
+
+  /** Transaction lifecycle state */
+  txState: TxState
+  /** Which candidateId the in-flight tx is for (null when idle/done) */
+  pendingCandidateId: number | null
+  /** Which candidateId succeeded on the last confirmed tx */
+  successCandidateId: number | null
+}
+
+export function useVoteViewModel(electionId: number, ballotAddress: string | null): VoteViewModel {
+  const { signer, account } = useWallet()
+
+  const [isGeneratingProof, setIsGeneratingProof] = useState(false)
+  const [pendingProofCandidateId, setPendingProofCandidateId] = useState<number | null>(null)
+  const [proofError, setProofError] = useState<string | null>(null)
+  const [txState, setTxState] = useState<TxState>(INITIAL_TX_STATE)
+  const [pendingCandidateId, setPendingCandidateId] = useState<number | null>(null)
+  const [successCandidateId, setSuccessCandidateId] = useState<number | null>(null)
+
+  const vote = useCallback(
+    async (candidateId: number) => {
+      if (isNaN(electionId) || electionId < 0) {
+        const msg = `Invalid election id: "${electionId}"`
+        log.warn(msg, { candidateId })
+        setProofError(msg)
+        setTxState({ status: 'error', isPending: false, isSuccess: false, txHash: null, error: msg })
+        return
+      }
+
+      if (!ballotAddress) {
+        const msg = 'No ballot address available â€” election may not be active yet'
+        log.warn(msg, { candidateId })
+        setProofError(null)
+        setTxState({ status: 'error', isPending: false, isSuccess: false, txHash: null, error: msg })
+        return
+      }
+
+      if (!signer) {
+        const msg = 'Wallet not connected â€” please connect MetaMask to vote'
+        log.warn(msg, { candidateId })
+        setProofError(null)
+        setTxState({ status: 'error', isPending: false, isSuccess: false, txHash: null, error: msg })
+        return
+      }
+
+      if (!account) {
+        const msg = 'Wallet account is unavailable â€” reconnect wallet and try again'
+        log.warn(msg, { candidateId })
+        setProofError(null)
+        setTxState({ status: 'error', isPending: false, isSuccess: false, txHash: null, error: msg })
+        return
+      }
+
+      setProofError(null)
+      setIsGeneratingProof(true)
+      setPendingProofCandidateId(candidateId)
+      setPendingCandidateId(null)
+      setTxState(INITIAL_TX_STATE)
+      setSuccessCandidateId(null)
+
+      log.info('Generating Merkle proof before vote', { electionId, voterAddress: account, candidateId })
+
+      let proofData: { index: number; voterHash: string; proof: string[] }
+      try {
+        proofData = await generateProof(electionId, account)
+      } catch (err: unknown) {
+        const message = err instanceof Error ? err.message : String(err)
+        log.error('Proof generation failed', { candidateId, electionId, voterAddress: account, error: message })
+        setProofError(message)
+        setTxState({ status: 'error', isPending: false, isSuccess: false, txHash: null, error: null })
+        setIsGeneratingProof(false)
+        setPendingProofCandidateId(null)
+        return
+      }
+
+      setIsGeneratingProof(false)
+      setPendingProofCandidateId(null)
+
+      log.info('Initiating vote transaction', {
+        ballotAddress,
+        candidateId,
+        index: proofData.index,
+        proofLength: proofData.proof.length,
+      })
+
+      setTxState({ status: 'pending', isPending: true, isSuccess: false, txHash: null, error: null })
+      setPendingCandidateId(candidateId)
+
+      try {
+        const receipt = await castVote(
+          ballotAddress,
+          signer,
+          proofData.index,
+          proofData.voterHash,
+          proofData.proof,
+          candidateId,
+        )
+
+        setTxState({
+          status: 'success',
+          isPending: false,
+          isSuccess: true,
+          txHash: receipt.hash,
+          error: null,
+        })
+        setSuccessCandidateId(candidateId)
+        setPendingCandidateId(null)
+        log.success(`Vote flow complete`, { hash: receipt.hash, candidateId })
+      } catch (err: unknown) {
+        const message = err instanceof Error ? err.message : String(err)
+        log.error(`Vote flow failed`, { candidateId, error: message })
+        setTxState({ status: 'error', isPending: false, isSuccess: false, txHash: null, error: message })
+        setPendingCandidateId(null)
+      }
+    },
+    [ballotAddress, signer, electionId, account],
+  )
+
+  const reset = useCallback(() => {
+    log.info('Vote state reset')
+    setIsGeneratingProof(false)
+    setPendingProofCandidateId(null)
+    setProofError(null)
+    setTxState(INITIAL_TX_STATE)
+    setPendingCandidateId(null)
+    setSuccessCandidateId(null)
+  }, [])
+
+  return {
+    vote,
+    reset,
+    isGeneratingProof,
+    pendingProofCandidateId,
+    proofError,
+    txState,
+    pendingCandidateId,
+    successCandidateId,
+  }
+}
+
+
+
+--- FILE: C:\Users\sergi\Desktop\BachelorDegree\voting-system\frontend\src\features\elections\views\ElectionDetailsPage.tsx ---
+
+// â”€â”€ ElectionDetailsPage (View) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// Route: "/election/:id"
+// Pure UI â€” consumes useElectionDetailsViewModel + useVoteViewModel.
+// No direct contract calls.
+
+import { useParams, Link } from 'react-router-dom'
+import { useElectionDetailsViewModel } from '../viewmodels/useElectionDetailsViewModel'
+import { useVoteViewModel } from '../viewmodels/useVoteViewModel'
+import ElectionStateBadge from './components/ElectionStateBadge'
+import CandidateCard from './components/CandidateCard'
+import ErrorMessage from '@/components/ErrorMessage'
+import EmptyState from '@/components/EmptyState'
+import TxBanner from '@/components/TxBanner'
+import WalletGuard from '@/components/WalletGuard'
+import { ElectionDetailsSkeleton } from '@/components/LoadingSkeletons'
+import { useWallet } from '@/web3/useWallet'
+
+export default function ElectionDetailsPage() {
+  const { id } = useParams<{ id: string }>()
+  const electionId = parseInt(id ?? '', 10)
+
+  const { election, candidates, isLoading, error, ballotAddress } =
+    useElectionDetailsViewModel(electionId)
+
+  const voteVM = useVoteViewModel(electionId, ballotAddress)
+  const { account } = useWallet()
+
+  const isActive = election?.state === 'Active'
+  const canVote = isActive && !!ballotAddress
+
+  return (
+    <div className="space-y-6">
+      {/* â”€â”€ Back nav â”€â”€ */}
+      <Link
+        to="/"
+        className="inline-flex items-center gap-1 text-sm text-zinc-400 hover:text-zinc-200 transition"
+      >
+        â† Back to Elections
+      </Link>
+
+      {/* â”€â”€ Header â”€â”€ */}
+      <div className="flex items-center gap-3 flex-wrap">
+        <h1 className="text-2xl font-bold text-white">
+          Election{' '}
+          <span className="font-mono text-sky-400">
+            #{isNaN(electionId) ? id : electionId}
+          </span>
+        </h1>
+        {election && <ElectionStateBadge state={election.state} />}
+      </div>
+
+      {/* â”€â”€ Loading â”€â”€ */}
+      {isLoading && <ElectionDetailsSkeleton />}
+
+      {/* â”€â”€ Error â”€â”€ */}
+      {error && !isLoading && <ErrorMessage message={error} />}
+
+      {/* â”€â”€ Content â”€â”€ */}
+      {!isLoading && !error && election && (
+        <div className="space-y-6">
+
+          {/* Election meta */}
+          <div className="rounded-xl border border-zinc-700 bg-zinc-800 p-5 flex items-center justify-between flex-wrap gap-3">
+            <div className="space-y-1">
+              <p className="text-xs text-zinc-500 uppercase tracking-wide">Election ID</p>
+              <p className="font-mono text-lg font-bold text-white">{election.id}</p>
+            </div>
+            <div className="space-y-1 text-right">
+              <p className="text-xs text-zinc-500 uppercase tracking-wide">State</p>
+              <ElectionStateBadge state={election.state} />
+            </div>
+          </div>
+
+          {/* â”€â”€ Voting status section (Active elections only) â”€â”€ */}
+          {isActive && (
+            <section className="rounded-xl border border-violet-800/60 bg-violet-950/30 p-5 space-y-4">
+              <h2 className="text-sm font-semibold text-violet-300 uppercase tracking-wide">
+                Voting
+              </h2>
+
+              {!ballotAddress && (
+                <p className="text-xs text-zinc-400 italic">
+                  Ballot address not available â€” cannot vote on this shard.
+                </p>
+              )}
+
+              {ballotAddress && (
+                <p className="text-xs text-zinc-300">
+                  Merkle proof is generated automatically from the backend before casting your vote.
+                </p>
+              )}
+
+              <WalletGuard
+                isConnected={!!account}
+                message="Connect your wallet to cast votes in this election."
+              >
+                {voteVM.proofError && (
+                  <div className="rounded-lg border border-red-800 bg-red-900/30 px-4 py-3 text-xs text-red-400 break-all">
+                    Proof generation failed: {voteVM.proofError}
+                  </div>
+                )}
+
+                <TxBanner
+                  txState={voteVM.txState}
+                  successLabel="Vote confirmed"
+                  pendingLabel="Vote submitted â€” waiting for confirmationâ€¦"
+                  resetLabel="Vote again"
+                  onReset={voteVM.reset}
+                  className="space-y-2"
+                />
+              </WalletGuard>
+            </section>
+          )}
+
+          {/* â”€â”€ Candidates section â”€â”€ */}
+          <section className="space-y-4">
+            <div className="flex items-center justify-between">
+              <h2 className="text-lg font-semibold text-white">
+                Candidates
+                {candidates.length > 0 && (
+                  <span className="ml-2 text-sm font-normal text-zinc-400">
+                    ({candidates.length})
+                  </span>
+                )}
+              </h2>
+            </div>
+
+            {candidates.length === 0 ? (
+              <EmptyState
+                title="No candidates registered"
+                description="This election has no candidates on-chain yet."
+              />
+            ) : (
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                {candidates
+                  .slice()
+                  .sort((a, b) => b.totalVotes - a.totalVotes)
+                  .map((candidate, index) => (
+                    <CandidateCard
+                      key={candidate.id}
+                      candidate={candidate}
+                      rank={index + 1}
+                      voteAction={
+                        canVote && !!account
+                          ? {
+                              onVote: () => voteVM.vote(candidate.id),
+                              isPending: voteVM.pendingCandidateId === candidate.id,
+                              isProofLoading: voteVM.pendingProofCandidateId === candidate.id,
+                              isSuccess: voteVM.successCandidateId === candidate.id,
+                              error: voteVM.proofError ?? voteVM.txState.error,
+                            }
+                          : undefined
+                      }
+                    />
+                  ))}
+              </div>
+            )}
+          </section>
+        </div>
+      )}
+    </div>
+  )
+}
+
+
+
+--- FILE: C:\Users\sergi\Desktop\BachelorDegree\voting-system\frontend\src\features\elections\views\ElectionsPage.tsx ---
+
+// â”€â”€ ElectionsPage (View) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// Route: "/"
+// Pure UI â€” consumes useElectionListViewModel, no direct contract calls.
+
+import { Link } from 'react-router-dom'
+import { useElectionListViewModel } from '../viewmodels/useElectionListViewModel'
+import ElectionStateBadge from './components/ElectionStateBadge'
+import ErrorMessage from '@/components/ErrorMessage'
+import { ElectionLookupSkeleton } from '@/components/LoadingSkeletons'
+
+export default function ElectionsPage() {
+  const {
+    electionIdInput,
+    setElectionIdInput,
+    load,
+    election,
+    isLoading,
+    error,
+  } = useElectionListViewModel()
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Enter') load()
+  }
+
+  return (
+    <div className="space-y-6">
+      <div>
+        <h1 className="text-2xl font-bold text-white">Elections</h1>
+        <p className="mt-1 text-sm text-zinc-400">Look up an election by its on-chain ID.</p>
+      </div>
+
+      {/* â”€â”€ Lookup form â”€â”€ */}
+      <div className="rounded-xl border border-zinc-700 bg-zinc-800 p-6 space-y-4">
+        <h2 className="text-base font-semibold text-white">Find Election</h2>
+
+        <div className="flex items-center gap-3 flex-wrap">
+          <label htmlFor="election-id" className="text-sm text-zinc-300 whitespace-nowrap">
+            Election ID
+          </label>
+          <input
+            id="election-id"
+            type="number"
+            min={0}
+            value={electionIdInput}
+            onChange={(e) => setElectionIdInput(e.target.value)}
+            onKeyDown={handleKeyDown}
+            disabled={isLoading}
+            className="w-28 rounded-lg border border-zinc-600 bg-zinc-900 px-3 py-1.5 text-sm text-white focus:outline-none focus:ring-2 focus:ring-sky-500 disabled:opacity-50"
+            placeholder="e.g. 1"
+          />
+          <button
+            onClick={load}
+            disabled={isLoading}
+            className="rounded-lg bg-sky-600 px-4 py-1.5 text-sm font-semibold text-white transition hover:bg-sky-500 disabled:opacity-50"
+          >
+            {isLoading ? 'Loadingâ€¦' : 'Load'}
+          </button>
+        </div>
+
+        {/* â”€â”€ States â”€â”€ */}
+        {isLoading && <ElectionLookupSkeleton />}
+
+        {error && !isLoading && <ErrorMessage message={error} />}
+
+        {election && !isLoading && (
+          <div className="rounded-lg border border-zinc-700 bg-zinc-900 p-4 space-y-3">
+            <div className="flex items-center justify-between flex-wrap gap-2">
+              <div className="flex items-center gap-3">
+                <span className="text-sm text-zinc-400">Election</span>
+                <span className="font-mono text-sm font-semibold text-white">
+                  #{election.id}
+                </span>
+              </div>
+              <ElectionStateBadge state={election.state} />
+            </div>
+
+            <Link
+              to={`/election/${election.id}`}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-sky-700 bg-sky-900/30 px-3 py-1.5 text-sm font-medium text-sky-300 transition hover:bg-sky-800/50 hover:text-sky-200"
+            >
+              View Details â†’
+            </Link>
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}
+
+
+
+--- FILE: C:\Users\sergi\Desktop\BachelorDegree\voting-system\frontend\src\features\elections\views\components\CandidateCard.tsx ---
+
+// â”€â”€ CandidateCard â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// Displays a single candidate's information + optional vote action.
+// Pure presentational â€” receives props from the ViewModel via ElectionDetailsPage.
+// No hooks, no direct contract calls.
+
+import type { Candidate } from '../../models/candidate.types'
+
+// Vote action props are optional so the card is reusable in read-only contexts.
+export interface VoteActionProps {
+  onVote: () => void
+  isProofLoading: boolean
+  isPending: boolean
+  isSuccess: boolean
+  error: string | null
+}
+
+interface CandidateCardProps {
+  candidate: Candidate
+  rank?: number
+  voteAction?: VoteActionProps
+}
+
+export default function CandidateCard({ candidate, rank, voteAction }: CandidateCardProps) {
+  return (
+    <div className="flex flex-col gap-3 rounded-xl border border-zinc-700 bg-zinc-800 p-5 transition hover:border-zinc-500">
+
+      {/* Header row: rank + party + id */}
+      <div className="flex items-center justify-between gap-2">
+        {rank !== undefined && (
+          <span className="text-xs font-bold text-zinc-500">#{rank}</span>
+        )}
+        <span className="rounded-full bg-sky-900/50 border border-sky-700 px-2.5 py-0.5 text-xs font-semibold text-sky-300 truncate">
+          {candidate.party || 'Unknown Party'}
+        </span>
+        <span className="ml-auto text-xs text-zinc-400">
+          ID <span className="font-mono text-zinc-200">{candidate.id}</span>
+        </span>
+      </div>
+
+      {/* Candidate names list */}
+      {candidate.names.length > 0 ? (
+        <ul className="space-y-1">
+          {candidate.names.map((name, i) => (
+            <li key={i} className="text-sm text-zinc-200 leading-snug">
+              {name}
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="text-sm text-zinc-500 italic">No names registered</p>
+      )}
+
+      {/* Votes */}
+      <div className="flex items-center justify-between border-t border-zinc-700 pt-3">
+        <span className="text-xs text-zinc-400">Votes</span>
+        <span className="text-lg font-bold text-emerald-400">
+          {candidate.totalVotes.toLocaleString()}
+        </span>
+      </div>
+
+      {/* Vote action (optional) */}
+      {voteAction && (
+        <div className="space-y-2 border-t border-zinc-700 pt-3">
+          {/* Success state */}
+          {voteAction.isSuccess ? (
+            <p className="rounded-lg bg-emerald-900/40 border border-emerald-700 px-3 py-2 text-xs text-emerald-300">
+              âœ“ Vote submitted successfully
+            </p>
+          ) : (
+            <button
+              onClick={voteAction.onVote}
+              disabled={voteAction.isPending || voteAction.isProofLoading}
+              className="w-full rounded-lg bg-violet-700 px-3 py-2 text-sm font-semibold text-white transition hover:bg-violet-600 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {voteAction.isProofLoading ? (
+                <span className="flex items-center justify-center gap-2">
+                  <span className="inline-block h-3.5 w-3.5 animate-spin rounded-full border-2 border-violet-400 border-t-white" />
+                  Generating proofâ€¦
+                </span>
+              ) : voteAction.isPending ? (
+                <span className="flex items-center justify-center gap-2">
+                  <span className="inline-block h-3.5 w-3.5 animate-spin rounded-full border-2 border-violet-400 border-t-white" />
+                  Transaction pendingâ€¦
+                </span>
+              ) : (
+                'Vote'
+              )}
+            </button>
+          )}
+
+          {/* Error state */}
+          {voteAction.error && !voteAction.isPending && !voteAction.isProofLoading && !voteAction.isSuccess && (
+            <p className="rounded-lg bg-red-900/30 border border-red-800 px-3 py-2 text-xs text-red-400 break-all">
+              {voteAction.error}
+            </p>
+          )}
+        </div>
+      )}
+    </div>
+  )
+}
+
+
+
+--- FILE: C:\Users\sergi\Desktop\BachelorDegree\voting-system\frontend\src\features\elections\views\components\ElectionStateBadge.tsx ---
+
+// â”€â”€ ElectionStateBadge â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// Small pill badge that renders the election state with matching colour.
+// Pure presentational â€” receives the string label from the ViewModel.
+
+import type { ElectionState } from '../../models/election.types'
+
+interface ElectionStateBadgeProps {
+  state: ElectionState
+}
+
+const STATE_STYLES: Record<ElectionState, string> = {
+  Created:   'bg-zinc-700 text-zinc-300',
+  Active:    'bg-emerald-800/60 text-emerald-300 border border-emerald-600',
+  Finalized: 'bg-sky-900/60 text-sky-300 border border-sky-600',
+  Unknown:   'bg-red-900/40 text-red-400 border border-red-700',
+}
+
+export default function ElectionStateBadge({ state }: ElectionStateBadgeProps) {
+  return (
+    <span
+      className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-semibold ${STATE_STYLES[state]}`}
+    >
+      {state}
+    </span>
+  )
+}
+
+
+
+--- FILE: C:\Users\sergi\Desktop\BachelorDegree\voting-system\frontend\src\router\router.tsx ---
+
+// â”€â”€ Router â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// Single source of truth for all application routes.
+// Using createBrowserRouter (React Router v6 data router API).
+
+import { createBrowserRouter } from 'react-router-dom'
+import App from '@/App'
+import ElectionsPage from '@/features/elections/views/ElectionsPage'
+import ElectionDetailsPage from '@/features/elections/views/ElectionDetailsPage'
+import AdminPage from '@/features/admin/views/AdminPage'
+
+export const router = createBrowserRouter([
+  {
+    path: '/',
+    element: <App />,
+    children: [
+      {
+        index: true,
+        element: <ElectionsPage />,
+      },
+      {
+        path: 'election/:id',
+        element: <ElectionDetailsPage />,
+      },
+      {
+        path: 'admin',
+        element: <AdminPage />,
+      },
+    ],
+  },
+])
+
+
+
+--- FILE: C:\Users\sergi\Desktop\BachelorDegree\voting-system\frontend\src\types\tx.types.ts ---
+
+// â”€â”€ Transaction domain types â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// Minimal domain wrapper around ethers transaction results.
+// No ethers types exposed beyond this file. Used by all write-layer ViewModels.
+
+/** Lifecycle of a blockchain write operation */
+export type TxStatus = 'idle' | 'pending' | 'success' | 'error'
+
+/** Minimal receipt returned after a confirmed transaction */
+export interface TxReceipt {
+  /** Transaction hash */
+  hash: string
+  /** Block number where the tx was confirmed */
+  blockNumber: number
+  /** 1 = success, 0 = reverted */
+  status: number
+}
+
+/** Shape exposed by every write-layer ViewModel for a single operation */
+export interface TxState {
+  status: TxStatus
+  isPending: boolean
+  isSuccess: boolean
+  txHash: string | null
+  error: string | null
+}
+
+export const INITIAL_TX_STATE: TxState = {
+  status: 'idle',
+  isPending: false,
+  isSuccess: false,
+  txHash: null,
+  error: null,
+}
+
+
+
+--- FILE: C:\Users\sergi\Desktop\BachelorDegree\voting-system\frontend\src\utils\logger.ts ---
+
+type LogLevel = 'INFO' | 'SUCCESS' | 'WARN' | 'ERROR'
+
+interface LogEntry {
+  timestamp: string
+  level: LogLevel
+  context: string
+  message: string
+  data?: unknown
+}
+
+const IS_PRODUCTION = import.meta.env.PROD
+
+const LEVEL_STYLES: Record<LogLevel, string> = {
+  INFO: 'color: #60a5fa; font-weight: bold;',
+  SUCCESS: 'color: #34d399; font-weight: bold;',
+  WARN: 'color: #fbbf24; font-weight: bold;',
+  ERROR: 'color: #f87171; font-weight: bold;',
+}
+
+const CONTEXT_STYLE = 'color: #a78bfa; font-style: italic;'
+const TIMESTAMP_STYLE = 'color: #9ca3af;'
+const RESET_STYLE = 'color: inherit; font-weight: normal;'
+
+function normalizeLogData(data: unknown): unknown {
+  if (data instanceof Error) {
+    return {
+      name: data.name,
+      message: data.message,
+      stack: data.stack,
+    }
+  }
+
+  return data
+}
+
+function buildEntry(level: LogLevel, context: string, message: string, data?: unknown): LogEntry {
+  return {
+    timestamp: new Date().toISOString(),
+    level,
+    context,
+    message,
+    ...(data !== undefined && { data: normalizeLogData(data) }),
+  }
+}
+
+function emit(entry: LogEntry): void {
+  if (IS_PRODUCTION) return
+
+  const prefix = `%c${entry.timestamp}%c [%c${entry.level}%c] %c(${entry.context})%c`
+  const styles = [
+    TIMESTAMP_STYLE,
+    RESET_STYLE,
+    LEVEL_STYLES[entry.level],
+    RESET_STYLE,
+    CONTEXT_STYLE,
+    RESET_STYLE,
+  ]
+
+  const consoleFn =
+    entry.level === 'ERROR'
+      ? console.error
+      : entry.level === 'WARN'
+        ? console.warn
+        : console.log
+
+  if (entry.data !== undefined) {
+    consoleFn(`${prefix} â€” ${entry.message}`, ...styles, entry.data)
+  } else {
+    consoleFn(`${prefix} â€” ${entry.message}`, ...styles)
+  }
+}
+
+const logger = {
+  info(context: string, message: string, data?: unknown): void {
+    emit(buildEntry('INFO', context, message, data))
+  },
+
+  success(context: string, message: string, data?: unknown): void {
+    emit(buildEntry('SUCCESS', context, message, data))
+  },
+
+  warn(context: string, message: string, data?: unknown): void {
+    emit(buildEntry('WARN', context, message, data))
+  },
+
+  error(context: string, message: string, data?: unknown): void {
+    emit(buildEntry('ERROR', context, message, data))
+  },
+
+  withContext(context: string) {
+    return {
+      info: (message: string, data?: unknown) => logger.info(context, message, data),
+      success: (message: string, data?: unknown) => logger.success(context, message, data),
+      warn: (message: string, data?: unknown) => logger.warn(context, message, data),
+      error: (message: string, data?: unknown) => logger.error(context, message, data),
+    }
+  },
+} as const
+
+export type { LogLevel, LogEntry }
+export default logger
+
+
+
+--- FILE: C:\Users\sergi\Desktop\BachelorDegree\voting-system\frontend\src\web3\useContracts.ts ---
+
+import { useMemo } from 'react'
+import { JsonRpcProvider, type ContractRunner, type Provider } from 'ethers'
+import { ADDRESSES } from '@/contracts/addresses'
+import logger from '@/logger'
+
+const log = logger.withContext('useContracts')
+import {
+  getElectionManager,
+  getCandidateRegistry,
+  getResultAggregator,
+} from '@/contracts/contracts'
+import { useWallet } from './useWallet'
+
+// Read-only fallback provider â€” lazy singleton so we don't create multiple WS/HTTP conns.
+let _readOnlyProvider: JsonRpcProvider | null = null
+function getReadOnlyProvider(): JsonRpcProvider {
+  if (!_readOnlyProvider) {
+    _readOnlyProvider = new JsonRpcProvider('http://127.0.0.1:8545')
+  }
+  return _readOnlyProvider
+}
+
+export function useContracts() {
+  const { signer, provider } = useWallet()
+
+  const eventProvider: Provider = useMemo(() => {
+    if (provider) {
+      return provider
+    }
+
+    if (signer?.provider) {
+      return signer.provider
+    }
+
+    return getReadOnlyProvider()
+  }, [provider, signer])
+
+  // Prefer signer > connected provider > read-only
+  const runner: ContractRunner = useMemo(() => {
+    if (signer) {
+      log.info('Using signer as contract runner')
+      return signer
+    }
+    if (provider) {
+      log.info('Using connected provider as contract runner (read-only)')
+      return provider
+    }
+    log.warn('No wallet connected â€” falling back to read-only JSON-RPC provider')
+    return getReadOnlyProvider()
+  }, [signer, provider])
+
+  const contracts = useMemo(
+    () => ({
+      electionManager:      getElectionManager(ADDRESSES.ElectionManager, runner),
+      candidateRegistry:    getCandidateRegistry(ADDRESSES.CandidateRegistry, runner),
+      resultAggregator:     getResultAggregator(ADDRESSES.ResultAggregator, runner),
+    }),
+    [runner],
+  )
+
+  return {
+    ...contracts,
+    eventProvider,
+  }
+}
+
+
+
+--- FILE: C:\Users\sergi\Desktop\BachelorDegree\voting-system\frontend\src\web3\useWallet.ts ---
+
+import { useCallback, useEffect, useState } from 'react'
+import { BrowserProvider, JsonRpcSigner } from 'ethers'
+import logger from '@/logger'
+
+const log = logger.withContext('useWallet')
+
+// Extend Window to include ethereum injected by MetaMask
+declare global {
+  interface Window {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    ethereum?: any
+  }
+}
+
+interface WalletState {
+  account: string | null
+  chainId: number | null
+  provider: BrowserProvider | null
+  signer: JsonRpcSigner | null
+  isConnecting: boolean
+  error: string | null
+}
+
+const INITIAL: WalletState = {
+  account: null,
+  chainId: null,
+  provider: null,
+  signer: null,
+  isConnecting: false,
+  error: null,
+}
+
+function getProvider(): BrowserProvider | null {
+  if (typeof window !== 'undefined' && window.ethereum) {
+    return new BrowserProvider(window.ethereum)
+  }
+  return null
+}
+
+export function useWallet() {
+  const [state, setState] = useState<WalletState>(INITIAL)
+
+  // â”€â”€ Internal helper: read account + chainId from current provider â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+  const refreshState = useCallback(async (provider: BrowserProvider) => {
+    const [accounts, network] = await Promise.all([
+      provider.listAccounts(),
+      provider.getNetwork(),
+    ])
+
+    if (accounts.length === 0) {
+      // User disconnected from MetaMask side
+      log.info('No accounts found â€” clearing wallet state')
+      setState(INITIAL)
+      return
+    }
+
+    const signer = await provider.getSigner()
+    const account = accounts[0].address
+    const chainId = Number(network.chainId)
+    log.success(`Wallet state refreshed`, { account, chainId })
+    setState({
+      account,
+      chainId,
+      provider,
+      signer,
+      isConnecting: false,
+      error: null,
+    })
+  }, [])
+
+  // â”€â”€ On mount: check if already connected (no popup) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+  useEffect(() => {
+    const provider = getProvider()
+    if (!provider) return
+
+    provider.listAccounts().then((accounts) => {
+      if (accounts.length > 0) {
+        log.info('Existing wallet session detected â€” restoring state')
+        refreshState(provider).catch((err) => log.error('Failed to restore wallet state', err))
+      } else {
+        log.info('No existing wallet session found')
+      }
+    })
+  }, [refreshState])
+
+  // â”€â”€ MetaMask event listeners â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+  useEffect(() => {
+    const eth = window.ethereum
+    if (!eth) return
+
+    const handleAccountsChanged = (accounts: string[]) => {
+      if (accounts.length === 0) {
+        log.warn('MetaMask accounts removed â€” wallet disconnected')
+        setState(INITIAL)
+      } else {
+        log.info('MetaMask accounts changed', { accounts })
+        const provider = getProvider()!
+        refreshState(provider).catch((err) => log.error('Failed to refresh after account change', err))
+      }
+    }
+
+    const handleChainChanged = () => {
+      // MetaMask recommends reloading on chain change; we do a soft refresh instead.
+      log.info('MetaMask chain changed â€” refreshing state')
+      const provider = getProvider()!
+      refreshState(provider).catch((err) => log.error('Failed to refresh after chain change', err))
+    }
+
+    eth.on('accountsChanged', handleAccountsChanged)
+    eth.on('chainChanged', handleChainChanged)
+
+    return () => {
+      eth.removeListener('accountsChanged', handleAccountsChanged)
+      eth.removeListener('chainChanged', handleChainChanged)
+    }
+  }, [refreshState])
+
+  // â”€â”€ Public API â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+  const connect = useCallback(async () => {
+    const provider = getProvider()
+    if (!provider) {
+      log.warn('MetaMask not detected â€” cannot connect')
+      setState((s) => ({
+        ...s,
+        error: 'MetaMask is not installed. Please install it from metamask.io.',
+      }))
+      return
+    }
+
+    log.info('Requesting wallet connectionâ€¦')
+    setState((s) => ({ ...s, isConnecting: true, error: null }))
+    try {
+      await provider.send('eth_requestAccounts', [])
+      await refreshState(provider)
+      log.success('Wallet connected successfully')
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : 'Failed to connect wallet.'
+      log.error('Wallet connection failed', { message })
+      setState((s) => ({
+        ...s,
+        isConnecting: false,
+        error: message,
+      }))
+    }
+  }, [refreshState])
+
+  const disconnect = useCallback(() => {
+    // MetaMask does not expose a programmatic disconnect API.
+    // We simply clear the dApp-side state; the user can revoke access via MetaMask.
+    log.info('Wallet disconnected â€” dApp state cleared')
+    setState(INITIAL)
+  }, [])
+
+  return { ...state, connect, disconnect }
+}
+
+
+

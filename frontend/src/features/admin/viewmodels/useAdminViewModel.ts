@@ -9,15 +9,52 @@ import { useState, useCallback } from 'react'
 import { useContracts } from '@/web3/useContracts'
 import { useWallet } from '@/web3/useWallet'
 import {
+  type CandidateViewItem,
+  type StoredElection,
   createElection as svcCreateElection,
+  fetchMerkleRootFromBackend,
+  getCandidatesByElection,
+  getSnapshotMerkleRoot,
   startElection as svcStartElection,
   finalizeElection as svcFinalizeElection,
+  snapshotVoters,
 } from '../services/admin.service'
 import type { TxState } from '@/types/tx.types'
 import { INITIAL_TX_STATE } from '@/types/tx.types'
 import logger from '@/logger'
 
 const log = logger.withContext('useAdminViewModel')
+const ELECTION_STORAGE_KEY = 'admin.elections'
+
+function readStoredElections(): StoredElection[] {
+  if (typeof window === 'undefined') return []
+
+  try {
+    const raw = window.localStorage.getItem(ELECTION_STORAGE_KEY)
+    if (!raw) return []
+
+    const parsed = JSON.parse(raw) as unknown
+    if (!Array.isArray(parsed)) return []
+
+    return parsed
+      .filter((item): item is StoredElection => {
+        return (
+          typeof item === 'object' &&
+          item !== null &&
+          typeof (item as { id?: unknown }).id === 'number' &&
+          typeof (item as { name?: unknown }).name === 'string'
+        )
+      })
+      .sort((a, b) => a.id - b.id)
+  } catch {
+    return []
+  }
+}
+
+function writeStoredElections(elections: StoredElection[]) {
+  if (typeof window === 'undefined') return
+  window.localStorage.setItem(ELECTION_STORAGE_KEY, JSON.stringify(elections))
+}
 
 // ── Form input shapes ──────────────────────────────────────────────────────────
 
@@ -40,6 +77,7 @@ export interface FinalizeElectionForm {
 
 export interface AdminViewModel {
   isWalletConnected: boolean
+  storedElections: StoredElection[]
 
   // ── Create Election ──────────────────────────────────────────────────────────
   createForm: CreateElectionForm
@@ -63,13 +101,39 @@ export interface AdminViewModel {
   submitFinalize: () => Promise<void>
   finalizeTx: TxState
   resetFinalize: () => void
+
+  selectedElectionForRoot: string
+  setSelectedElectionForRoot: (value: string) => void
+  backendMerkleRoot: string | null
+  backendRootVoterCount: number
+  backendRootError: string | null
+  loadMerkleRoot: () => Promise<void>
+
+  snapshotTx: TxState
+  submitSnapshot: () => Promise<void>
+  resetSnapshot: () => void
+
+  selectedElectionForSnapshotView: string
+  setSelectedElectionForSnapshotView: (value: string) => void
+  onChainSnapshotRoot: string | null
+  onChainSnapshotError: string | null
+  loadOnChainSnapshot: () => Promise<void>
+
+  selectedElectionForCandidates: string
+  setSelectedElectionForCandidates: (value: string) => void
+  candidateViewOpen: boolean
+  candidateItems: CandidateViewItem[]
+  candidateViewError: string | null
+  loadCandidates: () => Promise<void>
+  closeCandidateView: () => void
 }
 
 // ── Hook implementation ────────────────────────────────────────────────────────
 
 export function useAdminViewModel(): AdminViewModel {
-  const { electionManager } = useContracts()
+  const { electionManager, voterRegistry, candidateRegistry } = useContracts()
   const { signer, account } = useWallet()
+  const [storedElections, setStoredElections] = useState<StoredElection[]>(() => readStoredElections())
 
   // ── Create Election state ────────────────────────────────────────────────────
   const [createForm, setCreateFormState] = useState<CreateElectionForm>({ name: '', shardCount: '1' })
@@ -88,11 +152,36 @@ export function useAdminViewModel(): AdminViewModel {
   })
   const [finalizeTx, setFinalizeTx] = useState<TxState>(INITIAL_TX_STATE)
 
+  const [selectedElectionForRoot, setSelectedElectionForRoot] = useState<string>('')
+  const [backendMerkleRoot, setBackendMerkleRoot] = useState<string | null>(null)
+  const [backendRootVoterCount, setBackendRootVoterCount] = useState<number>(0)
+  const [backendRootError, setBackendRootError] = useState<string | null>(null)
+  const [snapshotTx, setSnapshotTx] = useState<TxState>(INITIAL_TX_STATE)
+
+  const [selectedElectionForSnapshotView, setSelectedElectionForSnapshotView] = useState<string>('')
+  const [onChainSnapshotRoot, setOnChainSnapshotRoot] = useState<string | null>(null)
+  const [onChainSnapshotError, setOnChainSnapshotError] = useState<string | null>(null)
+
+  const [selectedElectionForCandidates, setSelectedElectionForCandidates] = useState<string>('')
+  const [candidateItems, setCandidateItems] = useState<CandidateViewItem[]>([])
+  const [candidateViewError, setCandidateViewError] = useState<string | null>(null)
+  const [candidateViewOpen, setCandidateViewOpen] = useState(false)
+
   // ── Guard: must have signer ──────────────────────────────────────────────────
   function requireSigner(label: string): boolean {
     if (!signer) {
       const msg = 'Wallet not connected — please connect MetaMask'
       log.warn(`${label}: ${msg}`)
+      return false
+    }
+    return true
+  }
+
+  // ── Guard: contract must be available (address present in .env) ───────────────
+  // Type predicate: narrows `T | null` → `T` so TypeScript is happy downstream.
+  function requireContract<T>(contract: T | null, name: string, label: string): contract is T {
+    if (!contract) {
+      log.error(`${label}: "${name}" contract unavailable — add its address to .env`)
       return false
     }
     return true
@@ -127,6 +216,11 @@ export function useAdminViewModel(): AdminViewModel {
       return
     }
 
+    if (!requireContract(electionManager, 'ElectionManager', 'submitCreate')) {
+      setCreateTx({ status: 'error', isPending: false, isSuccess: false, txHash: null, error: 'ElectionManager contract not available — check .env' })
+      return
+    }
+
     log.info('submitCreate triggered', { name: createForm.name, shardCount: shards })
     setCreateTx({ status: 'pending', isPending: true, isSuccess: false, txHash: null, error: null })
     setCreatedElectionId(null)
@@ -135,6 +229,20 @@ export function useAdminViewModel(): AdminViewModel {
       // Use electionManager with signer attached via useContracts (signer-preferred runner)
       const { electionId, receipt } = await svcCreateElection(electionManager, createForm.name.trim(), shards)
       setCreatedElectionId(electionId)
+      setStoredElections((prev) => {
+        const next = [...prev]
+        const existingIndex = next.findIndex((entry) => entry.id === electionId)
+
+        if (existingIndex >= 0) {
+          next[existingIndex] = { id: electionId, name: createForm.name.trim() }
+        } else {
+          next.push({ id: electionId, name: createForm.name.trim() })
+        }
+
+        next.sort((a, b) => a.id - b.id)
+        writeStoredElections(next)
+        return next
+      })
       setCreateTx({ status: 'success', isPending: false, isSuccess: true, txHash: receipt.hash, error: null })
       log.success('Election created via VM', { electionId, hash: receipt.hash })
     } catch (err: unknown) {
@@ -153,6 +261,11 @@ export function useAdminViewModel(): AdminViewModel {
     const id = parseInt(startForm.electionId, 10)
     if (isNaN(id) || id < 0) {
       setStartTx({ status: 'error', isPending: false, isSuccess: false, txHash: null, error: 'Invalid election ID' })
+      return
+    }
+
+    if (!requireContract(electionManager, 'ElectionManager', 'submitStart')) {
+      setStartTx({ status: 'error', isPending: false, isSuccess: false, txHash: null, error: 'ElectionManager contract not available — check .env' })
       return
     }
 
@@ -179,6 +292,11 @@ export function useAdminViewModel(): AdminViewModel {
     const id = parseInt(finalizeForm.electionId, 10)
     if (isNaN(id) || id < 0) {
       setFinalizeTx({ status: 'error', isPending: false, isSuccess: false, txHash: null, error: 'Invalid election ID' })
+      return
+    }
+
+    if (!requireContract(electionManager, 'ElectionManager', 'submitFinalize')) {
+      setFinalizeTx({ status: 'error', isPending: false, isSuccess: false, txHash: null, error: 'ElectionManager contract not available — check .env' })
       return
     }
 
@@ -209,10 +327,135 @@ export function useAdminViewModel(): AdminViewModel {
   const resetStart = useCallback(() => setStartTx(INITIAL_TX_STATE), [])
   const resetFinalize = useCallback(() => setFinalizeTx(INITIAL_TX_STATE), [])
 
+  const loadMerkleRoot = useCallback(async () => {
+    const electionId = parseInt(selectedElectionForRoot, 10)
+    if (isNaN(electionId) || electionId < 0) {
+      setBackendRootError('Select a valid election')
+      return
+    }
+
+    setBackendRootError(null)
+    try {
+      const response = await fetchMerkleRootFromBackend(electionId)
+      setBackendMerkleRoot(response.merkleRoot)
+      setBackendRootVoterCount(response.totalVoters)
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err)
+      setBackendMerkleRoot(null)
+      setBackendRootVoterCount(0)
+      setBackendRootError(message)
+    }
+  }, [selectedElectionForRoot])
+
+  const submitSnapshot = useCallback(async () => {
+    if (!requireSigner('submitSnapshot')) {
+      setSnapshotTx({ status: 'error', isPending: false, isSuccess: false, txHash: null, error: 'Wallet not connected' })
+      return
+    }
+
+    const electionId = parseInt(selectedElectionForRoot, 10)
+    if (isNaN(electionId) || electionId < 0 || !backendMerkleRoot) {
+      setSnapshotTx({ status: 'error', isPending: false, isSuccess: false, txHash: null, error: 'Load a valid Merkle root first' })
+      return
+    }
+
+    if (!requireContract(voterRegistry, 'VoterRegistry', 'submitSnapshot')) {
+      setSnapshotTx({ status: 'error', isPending: false, isSuccess: false, txHash: null, error: 'VoterRegistry contract not available — check .env' })
+      return
+    }
+
+    setSnapshotTx({ status: 'pending', isPending: true, isSuccess: false, txHash: null, error: null })
+    try {
+      const receipt = await snapshotVoters(voterRegistry, electionId, backendMerkleRoot)
+      setSnapshotTx({ status: 'success', isPending: false, isSuccess: true, txHash: receipt.hash, error: null })
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err)
+      setSnapshotTx({ status: 'error', isPending: false, isSuccess: false, txHash: null, error: message })
+    }
+  }, [voterRegistry, selectedElectionForRoot, backendMerkleRoot, signer]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  const loadOnChainSnapshot = useCallback(async () => {
+    const electionId = parseInt(selectedElectionForSnapshotView, 10)
+    if (isNaN(electionId) || electionId < 0) {
+      setOnChainSnapshotError('Select a valid election')
+      return
+    }
+
+    setOnChainSnapshotError(null)
+    if (!requireContract(voterRegistry, 'VoterRegistry', 'loadOnChainSnapshot')) {
+      setOnChainSnapshotError('VoterRegistry contract not available — check .env')
+      return
+    }
+    try {
+      const root = await getSnapshotMerkleRoot(voterRegistry, electionId)
+      setOnChainSnapshotRoot(root)
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err)
+      setOnChainSnapshotRoot(null)
+      setOnChainSnapshotError(message)
+    }
+  }, [selectedElectionForSnapshotView, voterRegistry])
+
+  const loadCandidates = useCallback(async () => {
+    const electionId = parseInt(selectedElectionForCandidates, 10)
+    if (isNaN(electionId) || electionId < 0) {
+      setCandidateViewError('Select a valid election')
+      setCandidateViewOpen(true)
+      return
+    }
+
+    setCandidateViewError(null)
+    setCandidateItems([])
+    setCandidateViewOpen(true)
+
+    if (!requireContract(candidateRegistry, 'CandidateRegistry', 'loadCandidates')) {
+      setCandidateViewError('CandidateRegistry contract not available — check .env')
+      return
+    }
+    try {
+      const candidates = await getCandidatesByElection(candidateRegistry, electionId)
+      setCandidateItems(candidates)
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err)
+      setCandidateViewError(message)
+      setCandidateItems([])
+    }
+  }, [selectedElectionForCandidates, candidateRegistry])
+
+  const closeCandidateView = useCallback(() => {
+    setCandidateViewOpen(false)
+  }, [])
+
+  const resetSnapshot = useCallback(() => {
+    setSnapshotTx(INITIAL_TX_STATE)
+  }, [])
+
   return {
     isWalletConnected: !!account,
+    storedElections,
     createForm, setCreateForm, submitCreate, createTx, createdElectionId, resetCreate,
     startForm, setStartForm, submitStart, startTx, resetStart,
     finalizeForm, setFinalizeForm, submitFinalize, finalizeTx, resetFinalize,
+    selectedElectionForRoot,
+    setSelectedElectionForRoot,
+    backendMerkleRoot,
+    backendRootVoterCount,
+    backendRootError,
+    loadMerkleRoot,
+    snapshotTx,
+    submitSnapshot,
+    resetSnapshot,
+    selectedElectionForSnapshotView,
+    setSelectedElectionForSnapshotView,
+    onChainSnapshotRoot,
+    onChainSnapshotError,
+    loadOnChainSnapshot,
+    selectedElectionForCandidates,
+    setSelectedElectionForCandidates,
+    candidateViewOpen,
+    candidateItems,
+    candidateViewError,
+    loadCandidates,
+    closeCandidateView,
   }
 }

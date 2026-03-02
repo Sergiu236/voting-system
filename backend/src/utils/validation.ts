@@ -20,6 +20,15 @@ interface ValidationFailure {
 
 type ValidationResult = ValidationSuccess | ValidationFailure;
 
+interface ElectionIdValidationSuccess {
+  success: true;
+  data: {
+    electionId: number;
+  };
+}
+
+type ElectionIdValidationResult = ElectionIdValidationSuccess | ValidationFailure;
+
 export const validateGenerateProofRequest = (payload: unknown): ValidationResult => {
   const issues: string[] = [];
 
@@ -60,6 +69,27 @@ export const validateGenerateProofRequest = (payload: unknown): ValidationResult
     data: {
       electionId: body.electionId as number,
       voterAddress: body.voterAddress as string,
+    },
+  };
+};
+
+export const validateElectionIdParam = (electionIdRaw: string): ElectionIdValidationResult => {
+  const electionId = Number.parseInt(electionIdRaw, 10);
+
+  if (!Number.isInteger(electionId) || electionId < 0) {
+    return {
+      success: false,
+      error: {
+        message: "Validation failed",
+        issues: ["electionId must be a non-negative integer"],
+      },
+    };
+  }
+
+  return {
+    success: true,
+    data: {
+      electionId,
     },
   };
 };

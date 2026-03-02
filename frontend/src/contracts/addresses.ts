@@ -5,21 +5,24 @@ const log = logger.withContext('addresses')
 export type NetworkName = 'local' | 'private'
 
 export interface ContractAddresses {
-  ElectionManager: string
-  CandidateRegistry: string
-  ResultAggregator: string
+  ElectionManager: string | undefined
+  CandidateRegistry: string | undefined
+  ResultAggregator: string | undefined
+  VoterRegistry: string | undefined
 }
 
 const addressMap: Record<NetworkName, ContractAddresses> = {
   local: {
-    ElectionManager:     import.meta.env.VITE_LOCAL_ELECTION_MANAGER     ?? '',
-    CandidateRegistry:   import.meta.env.VITE_LOCAL_CANDIDATE_REGISTRY    ?? '',
-    ResultAggregator:    import.meta.env.VITE_LOCAL_RESULT_AGGREGATOR     ?? '',
+    ElectionManager:     import.meta.env.VITE_LOCAL_ELECTION_MANAGER     || undefined,
+    CandidateRegistry:   import.meta.env.VITE_LOCAL_CANDIDATE_REGISTRY    || undefined,
+    ResultAggregator:    import.meta.env.VITE_LOCAL_RESULT_AGGREGATOR     || undefined,
+    VoterRegistry:       import.meta.env.VITE_LOCAL_VOTER_REGISTRY        || undefined,
   },
   private: {
-    ElectionManager:     import.meta.env.VITE_PRIVATE_ELECTION_MANAGER     ?? '',
-    CandidateRegistry:   import.meta.env.VITE_PRIVATE_CANDIDATE_REGISTRY    ?? '',
-    ResultAggregator:    import.meta.env.VITE_PRIVATE_RESULT_AGGREGATOR     ?? '',
+    ElectionManager:     import.meta.env.VITE_PRIVATE_ELECTION_MANAGER     || undefined,
+    CandidateRegistry:   import.meta.env.VITE_PRIVATE_CANDIDATE_REGISTRY    || undefined,
+    ResultAggregator:    import.meta.env.VITE_PRIVATE_RESULT_AGGREGATOR     || undefined,
+    VoterRegistry:       import.meta.env.VITE_PRIVATE_VOTER_REGISTRY        || undefined,
   },
 }
 
@@ -37,7 +40,7 @@ export const ADDRESSES: ContractAddresses = addressMap[network]
 log.info(`Active network: ${network}`)
 
 // Warn about any contracts whose address was not provided
-const missing = (Object.entries(ADDRESSES) as [string, string][])
+const missing = (Object.entries(ADDRESSES) as [string, string | undefined][])
   .filter(([, addr]) => !addr)
   .map(([name]) => name)
 

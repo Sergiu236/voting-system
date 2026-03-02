@@ -1,0 +1,26 @@
+{
+  "1": [
+    {
+      "candidateId": 1,
+      "party": "Forward Alliance",
+      "names": ["Andrei Popescu", "Ioana Ionescu"]
+    },
+    {
+      "candidateId": 2,
+      "party": "Civic Future",
+      "names": ["Mihai Dumitru", "Elena Marinescu"]
+    }
+  ],
+  "2": [
+    {
+      "candidateId": 1,
+      "party": "Unity Bloc",
+      "names": ["Radu Pavel", "Cristina Stan"]
+    },
+    {
+      "candidateId": 3,
+      "party": "Green County Party",
+      "names": ["Adrian Tudor", "Bianca Munteanu"]
+    }
+  ]
+}

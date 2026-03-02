@@ -10,11 +10,17 @@ export interface ProofResponse {
   proof: string[];
 }
 
+export interface MerkleRootResponse {
+  electionId: number;
+  totalVoters: number;
+  merkleRoot: string;
+}
+
 class MerkleProofService {
   private readonly abiCoder = AbiCoder.defaultAbiCoder();
 
   public async generateProof(electionId: number, voterAddress: string): Promise<ProofResponse> {
-    const voters = await voterDataService.getVotersByElection(electionId);
+    const voters = await voterDataService.getVoterAddressesByElection(electionId);
 
     if (voters.length === 0) {
       throw new AppError("No voters found for election", 404, { electionId });
@@ -52,6 +58,28 @@ class MerkleProofService {
       index,
       voterHash: `0x${targetLeaf.toString("hex")}`,
       proof,
+    };
+  }
+
+  public async getMerkleRoot(electionId: number): Promise<MerkleRootResponse> {
+    const voters = await voterDataService.getVoterAddressesByElection(electionId);
+
+    if (voters.length === 0) {
+      throw new AppError("No voters found for election", 404, { electionId });
+    }
+
+    const normalizedVoters = voters.map((address) => getAddress(address));
+    const leaves = normalizedVoters.map((address, voterIndex) =>
+      this.computeLeaf(voterIndex, address),
+    );
+
+    const tree = new MerkleTree(leaves, keccak256, { sortPairs: true });
+    const root = tree.getRoot();
+
+    return {
+      electionId,
+      totalVoters: normalizedVoters.length,
+      merkleRoot: `0x${root.toString("hex")}`,
     };
   }
 

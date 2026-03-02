@@ -9,6 +9,25 @@ import logger from '@/logger'
 
 const log = logger.withContext('AdminService')
 
+const BACKEND_BASE_URL = import.meta.env.VITE_BACKEND_URL ?? 'http://localhost:4000'
+
+export interface StoredElection {
+  id: number
+  name: string
+}
+
+export interface BackendMerkleRootResponse {
+  electionId: number
+  totalVoters: number
+  merkleRoot: string
+}
+
+export interface CandidateViewItem {
+  candidateId: number
+  party: string
+  names: string[]
+}
+
 // ── Create election ────────────────────────────────────────────────────────────
 
 /**
@@ -22,6 +41,9 @@ export async function createElection(
 ): Promise<{ electionId: number; receipt: TxReceipt }> {
   log.info(`Creating election`, { name, shardCount })
   try {
+    const predictedElectionIdRaw = await electionManager.createElection.staticCall(name, BigInt(shardCount))
+    const predictedElectionId = Number(predictedElectionIdRaw)
+
     const tx = await electionManager.createElection(name, BigInt(shardCount))
     log.info(`createElection tx submitted`, { hash: tx.hash })
 
@@ -29,28 +51,13 @@ export async function createElection(
     if (!receipt) throw new Error('Receipt was null')
     if (receipt.status === 0) throw new Error(`Transaction reverted (hash: ${receipt.hash})`)
 
-    // The return value is in the tx's decoded result — reconstruct from logs or
-    // use a static call to get the last election ID as a fallback.
-    // ElectionManager.createElection() returns the new electionId (uint256).
-    // In ethers v6 we get it via the receipt's logs or the populated tx result.
-    // We re-query the current count as a robust approach.
-    let electionId = 0
-    try {
-      // The contract emits no dedicated event, but createElection returns the ID.
-      // Use a static call duplicate to get the value from the latest state.
-      const result = await electionManager.createElection.staticCall(name, BigInt(shardCount)).catch(() => null)
-      if (result !== null) electionId = Number(result)
-    } catch {
-      log.warn('Could not resolve exact electionId from staticCall — defaulting to 0', { hash: receipt.hash })
-    }
-
     const txReceipt: TxReceipt = {
       hash: receipt.hash,
       blockNumber: receipt.blockNumber,
       status: receipt.status ?? 1,
     }
-    log.success(`Election created`, { electionId, hash: receipt.hash })
-    return { electionId, receipt: txReceipt }
+    log.success(`Election created`, { electionId: predictedElectionId, hash: receipt.hash })
+    return { electionId: predictedElectionId, receipt: txReceipt }
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err)
     log.error(`createElection failed`, { name, error: message })
@@ -128,4 +135,75 @@ export async function finalizeElection(
     log.error(`finalizeElection failed`, { electionId, error: message })
     throw err
   }
+}
+
+export async function fetchMerkleRootFromBackend(electionId: number): Promise<BackendMerkleRootResponse> {
+  const endpoint = `${BACKEND_BASE_URL}/merkle-root/${electionId}`
+  const response = await fetch(endpoint)
+  const responseBody = (await response.json().catch(() => null)) as
+    | { message?: string; details?: unknown }
+    | BackendMerkleRootResponse
+    | null
+
+  if (!response.ok) {
+    const message =
+      responseBody && 'message' in responseBody && typeof responseBody.message === 'string'
+        ? responseBody.message
+        : `Merkle root fetch failed (${response.status})`
+    throw new Error(message)
+  }
+
+  const result = responseBody as BackendMerkleRootResponse
+  if (typeof result?.electionId !== 'number' || typeof result?.merkleRoot !== 'string') {
+    throw new Error('Invalid Merkle root response from backend')
+  }
+
+  return result
+}
+
+export async function snapshotVoters(
+  voterRegistry: Contract,
+  electionId: number,
+  merkleRoot: string,
+): Promise<TxReceipt> {
+  const tx = await voterRegistry.snapshot(BigInt(electionId), merkleRoot)
+  const receipt = await tx.wait()
+
+  if (!receipt) throw new Error('Receipt was null')
+  if (receipt.status === 0) throw new Error(`Transaction reverted (hash: ${receipt.hash})`)
+
+  return {
+    hash: receipt.hash,
+    blockNumber: receipt.blockNumber,
+    status: receipt.status ?? 1,
+  }
+}
+
+export async function getSnapshotMerkleRoot(voterRegistry: Contract, electionId: number): Promise<string> {
+  return await voterRegistry.getSnapshot(BigInt(electionId)) as string
+}
+
+export async function getCandidatesByElection(
+  candidateRegistry: Contract,
+  electionId: number,
+): Promise<CandidateViewItem[]> {
+  const candidateIds = (await candidateRegistry.getCandidates(BigInt(electionId))) as bigint[]
+
+  const result = await Promise.all(
+    candidateIds.map(async (candidateIdRaw) => {
+      const candidateId = Number(candidateIdRaw)
+      const [party, names] = await Promise.all([
+        candidateRegistry.getParty(BigInt(electionId), BigInt(candidateId)),
+        candidateRegistry.getCandidateNames(BigInt(electionId), BigInt(candidateId)),
+      ])
+
+      return {
+        candidateId,
+        party: String(party),
+        names: Array.isArray(names) ? names.map(String) : [],
+      }
+    }),
+  )
+
+  return result
 }

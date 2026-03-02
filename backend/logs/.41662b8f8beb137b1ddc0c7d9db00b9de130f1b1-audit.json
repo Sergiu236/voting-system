@@ -1,0 +1,15 @@
+{
+    "keep": {
+        "days": true,
+        "amount": 30
+    },
+    "auditLog": "C:\\Users\\sergi\\Desktop\\BachelorDegree\\voting-system\\backend\\logs\\.41662b8f8beb137b1ddc0c7d9db00b9de130f1b1-audit.json",
+    "files": [
+        {
+            "date": 1772453011128,
+            "name": "C:\\Users\\sergi\\Desktop\\BachelorDegree\\voting-system\\backend\\logs\\backend-2026-03-02.log",
+            "hash": "a64ddddc3ec3240a27abce1409b336aa7c26ada5ea6831fb8b9f4ef2b1a362a0"
+        }
+    ],
+    "hashType": "sha256"
+}

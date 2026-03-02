@@ -8,6 +8,7 @@ import {
   getElectionManager,
   getCandidateRegistry,
   getResultAggregator,
+  getVoterRegistry,
 } from '@/contracts/contracts'
 import { useWallet } from './useWallet'
 
@@ -50,11 +51,24 @@ export function useContracts() {
   }, [signer, provider])
 
   const contracts = useMemo(
-    () => ({
-      electionManager:      getElectionManager(ADDRESSES.ElectionManager, runner),
-      candidateRegistry:    getCandidateRegistry(ADDRESSES.CandidateRegistry, runner),
-      resultAggregator:     getResultAggregator(ADDRESSES.ResultAggregator, runner),
-    }),
+    () => {
+      const built = {
+        electionManager:   getElectionManager(ADDRESSES.ElectionManager, runner),
+        candidateRegistry: getCandidateRegistry(ADDRESSES.CandidateRegistry, runner),
+        resultAggregator:  getResultAggregator(ADDRESSES.ResultAggregator, runner),
+        voterRegistry:     getVoterRegistry(ADDRESSES.VoterRegistry, runner),
+      }
+
+      // Surface any contracts that could not be instantiated due to missing addresses.
+      const nulled = (Object.entries(built) as [string, unknown][])
+        .filter(([, v]) => v === null)
+        .map(([k]) => k)
+      if (nulled.length > 0) {
+        log.warn('Some contracts are unavailable — address missing in .env', { nulled })
+      }
+
+      return built
+    },
     [runner],
   )
 

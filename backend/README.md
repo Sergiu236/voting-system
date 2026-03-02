@@ -86,6 +86,36 @@ Request body:
 }
 ```
 
+### GET /merkle-root/:electionId
+
+Success response:
+
+```json
+{
+  "electionId": 1,
+  "totalVoters": 4,
+  "merkleRoot": "0x..."
+}
+```
+
+### GET /candidates/:electionId
+
+Success response:
+
+```json
+{
+  "electionId": 1,
+  "totalCandidates": 2,
+  "candidates": [
+    {
+      "candidateId": 1,
+      "party": "Forward Alliance",
+      "names": ["Andrei Popescu", "Ioana Ionescu"]
+    }
+  ]
+}
+```
+
 Success response:
 
 ```json
@@ -136,10 +166,20 @@ Format:
 
 ```json
 {
-  "1": ["0x...", "0x..."],
-  "2": ["0x..."]
+  "1": [
+    {
+      "address": "0x...",
+      "cnp": "198...",
+      "county": "Bucharest",
+      "age": 28
+    }
+  ]
 }
 ```
+
+Candidates dataset:
+
+- `src/data/candidates.json`
 
 ## Logging and Audit Trail
 

@@ -59,6 +59,13 @@ export function useElectionDetailsViewModel(electionId: number): ElectionDetails
         return
       }
 
+      if (!electionManager || !candidateRegistry || !resultAggregator) {
+        const msg = 'One or more required contracts are unavailable — check .env for missing addresses'
+        log.error(msg)
+        setError(msg)
+        return
+      }
+
       const isInitial = mode === 'initial'
 
       if (isInitial) {
@@ -138,6 +145,11 @@ export function useElectionDetailsViewModel(electionId: number): ElectionDetails
 
   useEffect(() => {
     if (isNaN(electionId) || electionId < 0) {
+      return
+    }
+
+    if (!electionManager) {
+      log.warn('ElectionManager contract unavailable — event listeners not registered', { electionId })
       return
     }
 

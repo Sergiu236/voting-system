@@ -43,6 +43,13 @@ export function useElectionListViewModel(): ElectionListViewModel {
       return
     }
 
+    if (!electionManager) {
+      const msg = 'ElectionManager contract not available — check .env'
+      log.error(msg)
+      setError(msg)
+      return
+    }
+
     log.info(`Loading election state from UI action`, { electionId: parsed })
     setIsLoading(true)
     setError(null)

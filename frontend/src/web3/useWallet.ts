@@ -130,6 +130,7 @@ export function useWallet() {
     log.info('Requesting wallet connection…')
     setState((s) => ({ ...s, isConnecting: true, error: null }))
     try {
+      await provider.send('wallet_requestPermissions', [{ eth_accounts: {} }]).catch(() => null)
       await provider.send('eth_requestAccounts', [])
       await refreshState(provider)
       log.success('Wallet connected successfully')

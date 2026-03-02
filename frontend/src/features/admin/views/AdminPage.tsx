@@ -4,51 +4,8 @@
 // Three independent action panels: Create Election, Start Election, Finalize Election.
 
 import { useAdminViewModel } from '../viewmodels/useAdminViewModel'
-
-// ── Reusable inline-tx-status helper (local, no extra file) ──────────────────
-interface TxBannerProps {
-  isPending: boolean
-  txHash: string | null
-  isSuccess: boolean
-  error: string | null
-  onReset?: () => void
-}
-
-function TxBanner({ isPending, txHash, isSuccess, error, onReset }: TxBannerProps) {
-  if (!isPending && !isSuccess && !error) return null
-
-  return (
-    <div className="mt-3">
-      {isPending && (
-        <div className="flex items-center gap-2 rounded-lg border border-violet-700 bg-violet-900/30 px-4 py-3 text-sm text-violet-300">
-          <span className="inline-block h-4 w-4 animate-spin rounded-full border-2 border-violet-400 border-t-white flex-shrink-0" />
-          Transaction submitted — waiting for confirmation…
-        </div>
-      )}
-
-      {isSuccess && txHash && (
-        <div className="rounded-lg border border-emerald-700 bg-emerald-900/30 px-4 py-3 text-xs text-emerald-300 break-all">
-          ✓ Success —{' '}
-          <span className="font-mono">{txHash}</span>
-          {onReset && (
-            <button
-              onClick={onReset}
-              className="ml-3 underline hover:text-emerald-200"
-            >
-              New action
-            </button>
-          )}
-        </div>
-      )}
-
-      {error && !isPending && !isSuccess && (
-        <div className="rounded-lg border border-red-800 bg-red-900/20 px-4 py-3 text-xs text-red-400 break-all">
-          {error}
-        </div>
-      )}
-    </div>
-  )
-}
+import TxBanner from '@/components/TxBanner'
+import WalletGuard from '@/components/WalletGuard'
 
 // ── Main view ─────────────────────────────────────────────────────────────────
 export default function AdminPage() {
@@ -64,13 +21,7 @@ export default function AdminPage() {
         </p>
       </div>
 
-      {/* Wallet warning banner */}
-      {!vm.isWalletConnected && (
-        <div className="rounded-xl border border-yellow-700 bg-yellow-900/20 px-5 py-4 text-sm text-yellow-300">
-          ⚠ Connect your wallet to use admin actions.
-        </div>
-      )}
-
+      <WalletGuard isConnected={vm.isWalletConnected} message="Connect your wallet to use admin actions.">
       {/* ── 1. Create Election ─────────────────────────────────────────────── */}
       <section className="rounded-xl border border-zinc-700 bg-zinc-800 p-6 space-y-4">
         <h2 className="text-base font-semibold text-white">Create Election</h2>
@@ -114,13 +65,7 @@ export default function AdminPage() {
           </p>
         )}
 
-        <TxBanner
-          isPending={vm.createTx.isPending}
-          txHash={vm.createTx.txHash}
-          isSuccess={vm.createTx.isSuccess}
-          error={vm.createTx.error}
-          onReset={vm.resetCreate}
-        />
+        <TxBanner txState={vm.createTx} onReset={vm.resetCreate} className="mt-3" />
       </section>
 
       {/* ── 2. Start Election ──────────────────────────────────────────────── */}
@@ -147,13 +92,7 @@ export default function AdminPage() {
           {vm.startTx.isPending ? 'Starting…' : 'Start Election'}
         </button>
 
-        <TxBanner
-          isPending={vm.startTx.isPending}
-          txHash={vm.startTx.txHash}
-          isSuccess={vm.startTx.isSuccess}
-          error={vm.startTx.error}
-          onReset={vm.resetStart}
-        />
+        <TxBanner txState={vm.startTx} onReset={vm.resetStart} className="mt-3" />
       </section>
 
       {/* ── 3. Finalize Election ───────────────────────────────────────────── */}
@@ -202,14 +141,9 @@ export default function AdminPage() {
           {vm.finalizeTx.isPending ? 'Finalizing…' : 'Finalize Election'}
         </button>
 
-        <TxBanner
-          isPending={vm.finalizeTx.isPending}
-          txHash={vm.finalizeTx.txHash}
-          isSuccess={vm.finalizeTx.isSuccess}
-          error={vm.finalizeTx.error}
-          onReset={vm.resetFinalize}
-        />
+        <TxBanner txState={vm.finalizeTx} onReset={vm.resetFinalize} className="mt-3" />
       </section>
+      </WalletGuard>
     </div>
   )
 }

@@ -5,8 +5,8 @@
 import { Link } from 'react-router-dom'
 import { useElectionListViewModel } from '../viewmodels/useElectionListViewModel'
 import ElectionStateBadge from './components/ElectionStateBadge'
-import Spinner from '@/components/Spinner'
 import ErrorMessage from '@/components/ErrorMessage'
+import { ElectionLookupSkeleton } from '@/components/LoadingSkeletons'
 
 export default function ElectionsPage() {
   const {
@@ -58,7 +58,7 @@ export default function ElectionsPage() {
         </div>
 
         {/* ── States ── */}
-        {isLoading && <Spinner label="Fetching election state…" />}
+        {isLoading && <ElectionLookupSkeleton />}
 
         {error && !isLoading && <ErrorMessage message={error} />}
 

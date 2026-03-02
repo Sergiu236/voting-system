@@ -1,18 +1,13 @@
 import { useMemo } from 'react'
-import { JsonRpcProvider, type ContractRunner } from 'ethers'
+import { JsonRpcProvider, type ContractRunner, type Provider } from 'ethers'
 import { ADDRESSES } from '@/contracts/addresses'
 import logger from '@/logger'
 
 const log = logger.withContext('useContracts')
 import {
   getElectionManager,
-  getBallotFactory,
   getCandidateRegistry,
-  getVoterRegistry,
   getResultAggregator,
-  getRoleBasedAccessProxy,
-  getAuditTrail,
-  getTallyVerifier,
 } from '@/contracts/contracts'
 import { useWallet } from './useWallet'
 
@@ -27,6 +22,18 @@ function getReadOnlyProvider(): JsonRpcProvider {
 
 export function useContracts() {
   const { signer, provider } = useWallet()
+
+  const eventProvider: Provider = useMemo(() => {
+    if (provider) {
+      return provider
+    }
+
+    if (signer?.provider) {
+      return signer.provider
+    }
+
+    return getReadOnlyProvider()
+  }, [provider, signer])
 
   // Prefer signer > connected provider > read-only
   const runner: ContractRunner = useMemo(() => {
@@ -45,16 +52,14 @@ export function useContracts() {
   const contracts = useMemo(
     () => ({
       electionManager:      getElectionManager(ADDRESSES.ElectionManager, runner),
-      ballotFactory:        getBallotFactory(ADDRESSES.BallotFactory, runner),
       candidateRegistry:    getCandidateRegistry(ADDRESSES.CandidateRegistry, runner),
-      voterRegistry:        getVoterRegistry(ADDRESSES.VoterRegistry, runner),
       resultAggregator:     getResultAggregator(ADDRESSES.ResultAggregator, runner),
-      roleBasedAccessProxy: getRoleBasedAccessProxy(ADDRESSES.RoleBasedAccessProxy, runner),
-      auditTrail:           getAuditTrail(ADDRESSES.AuditTrail, runner),
-      tallyVerifier:        getTallyVerifier(ADDRESSES.TallyVerifier, runner),
     }),
     [runner],
   )
 
-  return contracts
+  return {
+    ...contracts,
+    eventProvider,
+  }
 }

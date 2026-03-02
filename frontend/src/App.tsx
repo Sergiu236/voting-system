@@ -6,6 +6,7 @@
 import { Outlet, NavLink } from 'react-router-dom'
 import { useWallet } from '@/web3/useWallet'
 import logger from '@/logger'
+import NetworkMismatchWarning from '@/components/NetworkMismatchWarning'
 
 const log = logger.withContext('App')
 
@@ -24,6 +25,8 @@ const NAV_LINK_INACTIVE =
 export default function App() {
   const { account, chainId, isConnecting, error, connect, disconnect } = useWallet()
   const connected = !!account
+  const expectedChainIdRaw = Number(import.meta.env.VITE_EXPECTED_CHAIN_ID ?? 31337)
+  const expectedChainId = Number.isFinite(expectedChainIdRaw) ? expectedChainIdRaw : 31337
 
   log.info('App shell rendered', { connected, chainId })
 
@@ -101,6 +104,13 @@ export default function App() {
           <div className="border-t border-red-800 bg-red-900/30 px-4 py-2 text-xs text-red-300">
             {error}
           </div>
+        )}
+
+        {connected && (
+          <NetworkMismatchWarning
+            currentChainId={chainId}
+            expectedChainId={expectedChainId}
+          />
         )}
       </header>
 

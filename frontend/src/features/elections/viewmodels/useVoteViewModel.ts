@@ -7,35 +7,25 @@
 import { useState, useCallback } from 'react'
 import { useWallet } from '@/web3/useWallet'
 import { castVote } from '../services/elections.service'
+import { generateProof } from '../services/proof.service'
 import type { TxState } from '@/types/tx.types'
 import { INITIAL_TX_STATE } from '@/types/tx.types'
 import logger from '@/logger'
 
 const log = logger.withContext('useVoteViewModel')
 
-// ── Voter credential inputs (managed by this ViewModel) ───────────────────────
-
-export interface VoterCredentials {
-  /** Voter index in the Merkle tree (string so it binds to input) */
-  index: string
-  /** bytes32 leaf hash as a hex string — e.g. "0xabc..." */
-  voterHash: string
-  /** Comma-separated bytes32 hex strings forming the Merkle proof */
-  proofRaw: string
-}
-
 // ── ViewModel public shape ─────────────────────────────────────────────────────
 
 export interface VoteViewModel {
-  /** Current voter credentials (bound to form inputs) */
-  credentials: VoterCredentials
-  /** Update a single credential field */
-  setCredential: <K extends keyof VoterCredentials>(key: K, value: string) => void
-
-  /** Submit a vote for the given candidateId using stored credentials */
+  /** Submit a vote for the given candidateId using backend-generated proof */
   vote: (candidateId: number) => Promise<void>
-  /** Reset tx state to idle (keep credentials) */
+  /** Reset vote states */
   reset: () => void
+
+  /** Proof generation state (separate from tx state) */
+  isGeneratingProof: boolean
+  pendingProofCandidateId: number | null
+  proofError: string | null
 
   /** Transaction lifecycle state */
   txState: TxState
@@ -45,32 +35,30 @@ export interface VoteViewModel {
   successCandidateId: number | null
 }
 
-const DEFAULT_CREDENTIALS: VoterCredentials = {
-  index: '0',
-  voterHash: '0x0000000000000000000000000000000000000000000000000000000000000000',
-  proofRaw: '',
-}
+export function useVoteViewModel(electionId: number, ballotAddress: string | null): VoteViewModel {
+  const { signer, account } = useWallet()
 
-export function useVoteViewModel(ballotAddress: string | null): VoteViewModel {
-  const { signer } = useWallet()
-
-  const [credentials, setCredentials] = useState<VoterCredentials>(DEFAULT_CREDENTIALS)
+  const [isGeneratingProof, setIsGeneratingProof] = useState(false)
+  const [pendingProofCandidateId, setPendingProofCandidateId] = useState<number | null>(null)
+  const [proofError, setProofError] = useState<string | null>(null)
   const [txState, setTxState] = useState<TxState>(INITIAL_TX_STATE)
   const [pendingCandidateId, setPendingCandidateId] = useState<number | null>(null)
   const [successCandidateId, setSuccessCandidateId] = useState<number | null>(null)
 
-  const setCredential = useCallback(
-    <K extends keyof VoterCredentials>(key: K, value: string) => {
-      setCredentials((prev) => ({ ...prev, [key]: value }))
-    },
-    [],
-  )
-
   const vote = useCallback(
     async (candidateId: number) => {
+      if (isNaN(electionId) || electionId < 0) {
+        const msg = `Invalid election id: "${electionId}"`
+        log.warn(msg, { candidateId })
+        setProofError(msg)
+        setTxState({ status: 'error', isPending: false, isSuccess: false, txHash: null, error: msg })
+        return
+      }
+
       if (!ballotAddress) {
         const msg = 'No ballot address available — election may not be active yet'
         log.warn(msg, { candidateId })
+        setProofError(null)
         setTxState({ status: 'error', isPending: false, isSuccess: false, txHash: null, error: msg })
         return
       }
@@ -78,37 +66,61 @@ export function useVoteViewModel(ballotAddress: string | null): VoteViewModel {
       if (!signer) {
         const msg = 'Wallet not connected — please connect MetaMask to vote'
         log.warn(msg, { candidateId })
+        setProofError(null)
         setTxState({ status: 'error', isPending: false, isSuccess: false, txHash: null, error: msg })
         return
       }
 
-      const parsedIndex = parseInt(credentials.index, 10)
-      if (isNaN(parsedIndex) || parsedIndex < 0) {
-        const msg = `Invalid voter index: "${credentials.index}"`
-        log.warn(msg)
+      if (!account) {
+        const msg = 'Wallet account is unavailable — reconnect wallet and try again'
+        log.warn(msg, { candidateId })
+        setProofError(null)
         setTxState({ status: 'error', isPending: false, isSuccess: false, txHash: null, error: msg })
         return
       }
 
-      // Parse comma-separated proof array, filter empty strings
-      const proof = credentials.proofRaw
-        .split(',')
-        .map((s) => s.trim())
-        .filter(Boolean)
+      setProofError(null)
+      setIsGeneratingProof(true)
+      setPendingProofCandidateId(candidateId)
+      setPendingCandidateId(null)
+      setTxState(INITIAL_TX_STATE)
+      setSuccessCandidateId(null)
 
-      log.info(`Initiating vote`, { ballotAddress, candidateId, index: parsedIndex, proofLength: proof.length })
+      log.info('Generating Merkle proof before vote', { electionId, voterAddress: account, candidateId })
+
+      let proofData: { index: number; voterHash: string; proof: string[] }
+      try {
+        proofData = await generateProof(electionId, account)
+      } catch (err: unknown) {
+        const message = err instanceof Error ? err.message : String(err)
+        log.error('Proof generation failed', { candidateId, electionId, voterAddress: account, error: message })
+        setProofError(message)
+        setTxState({ status: 'error', isPending: false, isSuccess: false, txHash: null, error: null })
+        setIsGeneratingProof(false)
+        setPendingProofCandidateId(null)
+        return
+      }
+
+      setIsGeneratingProof(false)
+      setPendingProofCandidateId(null)
+
+      log.info('Initiating vote transaction', {
+        ballotAddress,
+        candidateId,
+        index: proofData.index,
+        proofLength: proofData.proof.length,
+      })
 
       setTxState({ status: 'pending', isPending: true, isSuccess: false, txHash: null, error: null })
       setPendingCandidateId(candidateId)
-      setSuccessCandidateId(null)
 
       try {
         const receipt = await castVote(
           ballotAddress,
           signer,
-          parsedIndex,
-          credentials.voterHash,
-          proof,
+          proofData.index,
+          proofData.voterHash,
+          proofData.proof,
           candidateId,
         )
 
@@ -129,21 +141,25 @@ export function useVoteViewModel(ballotAddress: string | null): VoteViewModel {
         setPendingCandidateId(null)
       }
     },
-    [ballotAddress, signer, credentials],
+    [ballotAddress, signer, electionId, account],
   )
 
   const reset = useCallback(() => {
     log.info('Vote state reset')
+    setIsGeneratingProof(false)
+    setPendingProofCandidateId(null)
+    setProofError(null)
     setTxState(INITIAL_TX_STATE)
     setPendingCandidateId(null)
     setSuccessCandidateId(null)
   }, [])
 
   return {
-    credentials,
-    setCredential,
     vote,
     reset,
+    isGeneratingProof,
+    pendingProofCandidateId,
+    proofError,
     txState,
     pendingCandidateId,
     successCandidateId,

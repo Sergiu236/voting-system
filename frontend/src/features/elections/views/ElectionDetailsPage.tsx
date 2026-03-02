@@ -8,9 +8,12 @@ import { useElectionDetailsViewModel } from '../viewmodels/useElectionDetailsVie
 import { useVoteViewModel } from '../viewmodels/useVoteViewModel'
 import ElectionStateBadge from './components/ElectionStateBadge'
 import CandidateCard from './components/CandidateCard'
-import Spinner from '@/components/Spinner'
 import ErrorMessage from '@/components/ErrorMessage'
 import EmptyState from '@/components/EmptyState'
+import TxBanner from '@/components/TxBanner'
+import WalletGuard from '@/components/WalletGuard'
+import { ElectionDetailsSkeleton } from '@/components/LoadingSkeletons'
+import { useWallet } from '@/web3/useWallet'
 
 export default function ElectionDetailsPage() {
   const { id } = useParams<{ id: string }>()
@@ -19,7 +22,8 @@ export default function ElectionDetailsPage() {
   const { election, candidates, isLoading, error, ballotAddress } =
     useElectionDetailsViewModel(electionId)
 
-  const voteVM = useVoteViewModel(ballotAddress)
+  const voteVM = useVoteViewModel(electionId, ballotAddress)
+  const { account } = useWallet()
 
   const isActive = election?.state === 'Active'
   const canVote = isActive && !!ballotAddress
@@ -46,7 +50,7 @@ export default function ElectionDetailsPage() {
       </div>
 
       {/* ── Loading ── */}
-      {isLoading && <Spinner label="Loading election details…" className="py-8" />}
+      {isLoading && <ElectionDetailsSkeleton />}
 
       {/* ── Error ── */}
       {error && !isLoading && <ErrorMessage message={error} />}
@@ -67,11 +71,11 @@ export default function ElectionDetailsPage() {
             </div>
           </div>
 
-          {/* ── Voter credentials form (Active elections only) ── */}
+          {/* ── Voting status section (Active elections only) ── */}
           {isActive && (
             <section className="rounded-xl border border-violet-800/60 bg-violet-950/30 p-5 space-y-4">
               <h2 className="text-sm font-semibold text-violet-300 uppercase tracking-wide">
-                Voter Credentials
+                Voting
               </h2>
 
               {!ballotAddress && (
@@ -81,56 +85,30 @@ export default function ElectionDetailsPage() {
               )}
 
               {ballotAddress && (
-                <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-                  <div className="space-y-1">
-                    <label className="block text-xs text-zinc-400">Voter Index</label>
-                    <input
-                      type="number"
-                      min={0}
-                      value={voteVM.credentials.index}
-                      onChange={e => voteVM.setCredential('index', e.target.value)}
-                      placeholder="0"
-                      className="w-full rounded-lg border border-zinc-600 bg-zinc-700 px-3 py-2 text-sm text-white placeholder-zinc-500 focus:border-violet-500 focus:outline-none"
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <label className="block text-xs text-zinc-400">Voter Hash (bytes32 hex)</label>
-                    <input
-                      type="text"
-                      value={voteVM.credentials.voterHash}
-                      onChange={e => voteVM.setCredential('voterHash', e.target.value)}
-                      placeholder="0x…"
-                      className="w-full rounded-lg border border-zinc-600 bg-zinc-700 px-3 py-2 text-sm font-mono text-white placeholder-zinc-500 focus:border-violet-500 focus:outline-none"
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <label className="block text-xs text-zinc-400">
-                      Proof (comma-separated bytes32)
-                    </label>
-                    <textarea
-                      rows={2}
-                      value={voteVM.credentials.proofRaw}
-                      onChange={e => voteVM.setCredential('proofRaw', e.target.value)}
-                      placeholder="0x…, 0x…"
-                      className="w-full rounded-lg border border-zinc-600 bg-zinc-700 px-3 py-2 text-sm font-mono text-white placeholder-zinc-500 focus:border-violet-500 focus:outline-none resize-none"
-                    />
-                  </div>
-                </div>
+                <p className="text-xs text-zinc-300">
+                  Merkle proof is generated automatically from the backend before casting your vote.
+                </p>
               )}
 
-              {/* Global vote success banner */}
-              {voteVM.txState.isSuccess && voteVM.txState.txHash && (
-                <div className="rounded-lg border border-emerald-700 bg-emerald-900/30 px-4 py-3 text-xs text-emerald-300 break-all">
-                  ✓ Vote confirmed —{' '}
-                  <span className="font-mono">{voteVM.txState.txHash}</span>
-                  <button
-                    onClick={voteVM.reset}
-                    className="ml-3 underline hover:text-emerald-200"
-                  >
-                    Vote again
-                  </button>
-                </div>
-              )}
+              <WalletGuard
+                isConnected={!!account}
+                message="Connect your wallet to cast votes in this election."
+              >
+                {voteVM.proofError && (
+                  <div className="rounded-lg border border-red-800 bg-red-900/30 px-4 py-3 text-xs text-red-400 break-all">
+                    Proof generation failed: {voteVM.proofError}
+                  </div>
+                )}
+
+                <TxBanner
+                  txState={voteVM.txState}
+                  successLabel="Vote confirmed"
+                  pendingLabel="Vote submitted — waiting for confirmation…"
+                  resetLabel="Vote again"
+                  onReset={voteVM.reset}
+                  className="space-y-2"
+                />
+              </WalletGuard>
             </section>
           )}
 
@@ -163,16 +141,13 @@ export default function ElectionDetailsPage() {
                       candidate={candidate}
                       rank={index + 1}
                       voteAction={
-                        canVote
+                        canVote && !!account
                           ? {
                               onVote: () => voteVM.vote(candidate.id),
                               isPending: voteVM.pendingCandidateId === candidate.id,
+                              isProofLoading: voteVM.pendingProofCandidateId === candidate.id,
                               isSuccess: voteVM.successCandidateId === candidate.id,
-                              error:
-                                voteVM.txState.status === 'error' &&
-                                !voteVM.pendingCandidateId
-                                  ? voteVM.txState.error
-                                  : null,
+                              error: voteVM.proofError ?? voteVM.txState.error,
                             }
                           : undefined
                       }

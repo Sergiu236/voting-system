@@ -3,9 +3,11 @@
 // Accepts contract instances from useContracts — no React, no UI logic.
 // Returns typed domain models, never raw ethers types.
 
-import type { Contract } from 'ethers'
+import type { Contract, ContractRunner } from 'ethers'
 import type { Election, ElectionState } from '../models/election.types'
 import type { Candidate } from '../models/candidate.types'
+import type { TxReceipt } from '@/types/tx.types'
+import { getBallot } from '@/contracts/contracts'
 import logger from '@/logger'
 
 const log = logger.withContext('ElectionsService')
@@ -131,4 +133,89 @@ export async function fetchElectionDetails(
   })
 
   return { election, candidates }
+}
+
+// ── Ballot address ─────────────────────────────────────────────────────────────
+
+/**
+ * Resolve the deployed Ballot contract address for an election shard.
+ * @param electionManager - ElectionManager contract instance
+ * @param electionId      - Election ID
+ * @param shardId         - Shard index (default 0)
+ */
+export async function fetchBallotAddress(
+  electionManager: Contract,
+  electionId: number,
+  shardId = 0,
+): Promise<string> {
+  log.info(`Fetching ballot address`, { electionId, shardId })
+  try {
+    const address: string = await electionManager.getBallot(
+      BigInt(electionId),
+      BigInt(shardId),
+    )
+    log.success(`Ballot address resolved`, { electionId, shardId, address })
+    return address
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : String(err)
+    log.error(`Failed to fetch ballot address`, { electionId, shardId, error: message })
+    throw err
+  }
+}
+
+// ── Cast vote ──────────────────────────────────────────────────────────────────
+
+/**
+ * Submit a vote to a specific Ballot contract.
+ * Waits for the transaction to be mined and returns a typed receipt.
+ *
+ * @param ballotAddress - Address of the deployed Ballot contract
+ * @param runner        - Signer (must be a wallet signer for write operations)
+ * @param index         - Voter's index in the Merkle tree
+ * @param voterHash     - Voter's leaf hash (bytes32 hex string)
+ * @param proof         - Merkle proof path (array of bytes32 hex strings)
+ * @param candidateId   - Candidate ID to vote for
+ */
+export async function castVote(
+  ballotAddress: string,
+  runner: ContractRunner,
+  index: number,
+  voterHash: string,
+  proof: string[],
+  candidateId: number,
+): Promise<TxReceipt> {
+  log.info(`Submitting vote`, { ballotAddress, index, candidateId })
+
+  const ballot = getBallot(ballotAddress, runner)
+
+  try {
+    const tx = await ballot.castVote(
+      BigInt(index),
+      voterHash,
+      proof,
+      BigInt(candidateId),
+    )
+    log.info(`Vote tx submitted — awaiting confirmation`, { hash: tx.hash, candidateId })
+
+    const receipt = await tx.wait()
+    if (!receipt) throw new Error('Transaction receipt was null — may have been dropped')
+
+    const result: TxReceipt = {
+      hash: receipt.hash,
+      blockNumber: receipt.blockNumber,
+      status: receipt.status ?? 0,
+    }
+
+    if (result.status === 0) {
+      log.error(`Vote transaction reverted`, { hash: result.hash, candidateId })
+      throw new Error(`Transaction reverted (hash: ${result.hash})`)
+    }
+
+    log.success(`Vote confirmed`, { hash: result.hash, blockNumber: result.blockNumber, candidateId })
+    return result
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : String(err)
+    log.error(`castVote failed`, { ballotAddress, candidateId, error: message })
+    throw err
+  }
 }

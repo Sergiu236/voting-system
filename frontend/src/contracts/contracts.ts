@@ -2,6 +2,7 @@ import { Contract, type ContractRunner, type InterfaceAbi } from 'ethers'
 
 // ABI imports (Hardhat artifact format — we only need the `.abi` array)
 import ElectionManagerArtifact     from '@/abi/ElectionManager.json'
+import BallotArtifact               from '@/abi/Ballot.json'
 import BallotFactoryArtifact        from '@/abi/BallotFactory.json'
 import CandidateRegistryArtifact    from '@/abi/CandidateRegistry.json'
 import VoterRegistryArtifact        from '@/abi/VoterRegistry.json'
@@ -18,6 +19,7 @@ function makeFactory(abi: InterfaceAbi) {
 }
 
 export const getElectionManager     = makeFactory(ElectionManagerArtifact.abi)
+export const getBallot              = makeFactory(BallotArtifact.abi)
 export const getBallotFactory       = makeFactory(BallotFactoryArtifact.abi)
 export const getCandidateRegistry   = makeFactory(CandidateRegistryArtifact.abi)
 export const getVoterRegistry       = makeFactory(VoterRegistryArtifact.abi)
@@ -30,6 +32,7 @@ export const getTallyVerifier       = makeFactory(TallyVerifierArtifact.abi)
 
 export const ABIS = {
   ElectionManager:      ElectionManagerArtifact.abi,
+  Ballot:               BallotArtifact.abi,
   BallotFactory:        BallotFactoryArtifact.abi,
   CandidateRegistry:    CandidateRegistryArtifact.abi,
   VoterRegistry:        VoterRegistryArtifact.abi,

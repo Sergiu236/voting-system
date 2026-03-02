@@ -6,7 +6,7 @@ import { createBrowserRouter } from 'react-router-dom'
 import App from '@/App'
 import ElectionsPage from '@/features/elections/views/ElectionsPage'
 import ElectionDetailsPage from '@/features/elections/views/ElectionDetailsPage'
-import AdminPage from '@/pages/AdminPage'
+import AdminPage from '@/features/admin/views/AdminPage'
 
 export const router = createBrowserRouter([
   {

@@ -5,7 +5,7 @@
 
 import { useState, useEffect } from 'react'
 import { useContracts } from '@/web3/useContracts'
-import { fetchElectionDetails } from '../services/elections.service'
+import { fetchElectionDetails, fetchBallotAddress } from '../services/elections.service'
 import type { Election } from '../models/election.types'
 import type { Candidate } from '../models/candidate.types'
 import logger from '@/logger'
@@ -17,6 +17,8 @@ export interface ElectionDetailsViewModel {
   election: Election | null
   /** All candidates for this election, empty while loading */
   candidates: Candidate[]
+  /** Resolved ballot contract address for shard 0, null while loading */
+  ballotAddress: string | null
   /** True while any contract call is in flight */
   isLoading: boolean
   /** Error message if any call failed, null otherwise */
@@ -28,6 +30,7 @@ export function useElectionDetailsViewModel(electionId: number): ElectionDetails
 
   const [election, setElection] = useState<Election | null>(null)
   const [candidates, setCandidates] = useState<Candidate[]>([])
+  const [ballotAddress, setBallotAddress] = useState<string | null>(null)
   const [isLoading, setIsLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -47,14 +50,23 @@ export function useElectionDetailsViewModel(electionId: number): ElectionDetails
       setError(null)
       setElection(null)
       setCandidates([])
+      setBallotAddress(null)
 
       try {
-        const details = await fetchElectionDetails(
-          electionManager,
-          candidateRegistry,
-          resultAggregator,
-          electionId,
-        )
+        const [details, ballot] = await Promise.all([
+          fetchElectionDetails(
+            electionManager,
+            candidateRegistry,
+            resultAggregator,
+            electionId,
+          ),
+          fetchBallotAddress(electionManager, electionId, 0).catch((err: unknown) => {
+            // Non-fatal: ballot may not exist for Created elections
+            const msg = err instanceof Error ? err.message : String(err)
+            log.warn(`Could not resolve ballot address (non-fatal)`, { electionId, error: msg })
+            return null
+          }),
+        ])
 
         if (cancelled) {
           log.warn(`Details fetch resolved after unmount — discarding`, { electionId })
@@ -63,10 +75,12 @@ export function useElectionDetailsViewModel(electionId: number): ElectionDetails
 
         setElection(details.election)
         setCandidates(details.candidates)
+        setBallotAddress(ballot)
         log.success(`Election details ready`, {
           electionId,
           state: details.election.state,
           candidateCount: details.candidates.length,
+          ballotAddress: ballot,
         })
       } catch (err: unknown) {
         if (cancelled) return
@@ -86,5 +100,5 @@ export function useElectionDetailsViewModel(electionId: number): ElectionDetails
     }
   }, [electionId, electionManager, candidateRegistry, resultAggregator])
 
-  return { election, candidates, isLoading, error }
+  return { election, candidates, ballotAddress, isLoading, error }
 }

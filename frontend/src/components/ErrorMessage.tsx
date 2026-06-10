@@ -1,5 +1,3 @@
-// ── ErrorMessage ───────────────────────────────────────────────────────────────
-// Reusable styled error message block. No logic, pure presentational.
 
 interface ErrorMessageProps {
   message: string

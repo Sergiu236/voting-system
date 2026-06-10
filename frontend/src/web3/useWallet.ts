@@ -4,10 +4,8 @@ import logger from '@/logger'
 
 const log = logger.withContext('useWallet')
 
-// Extend Window to include ethereum injected by MetaMask
 declare global {
   interface Window {
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
     ethereum?: any
   }
 }
@@ -40,7 +38,6 @@ function getProvider(): BrowserProvider | null {
 export function useWallet() {
   const [state, setState] = useState<WalletState>(INITIAL)
 
-  // ── Internal helper: read account + chainId from current provider ──────────
   const refreshState = useCallback(async (provider: BrowserProvider) => {
     const [accounts, network] = await Promise.all([
       provider.listAccounts(),
@@ -48,7 +45,6 @@ export function useWallet() {
     ])
 
     if (accounts.length === 0) {
-      // User disconnected from MetaMask side
       log.info('No accounts found — clearing wallet state')
       setState(INITIAL)
       return
@@ -68,7 +64,7 @@ export function useWallet() {
     })
   }, [])
 
-  // ── On mount: check if already connected (no popup) ───────────────────────
+
   useEffect(() => {
     const provider = getProvider()
     if (!provider) return
@@ -83,7 +79,7 @@ export function useWallet() {
     })
   }, [refreshState])
 
-  // ── MetaMask event listeners ───────────────────────────────────────────────
+
   useEffect(() => {
     const eth = window.ethereum
     if (!eth) return
@@ -100,7 +96,6 @@ export function useWallet() {
     }
 
     const handleChainChanged = () => {
-      // MetaMask recommends reloading on chain change; we do a soft refresh instead.
       log.info('MetaMask chain changed — refreshing state')
       const provider = getProvider()!
       refreshState(provider).catch((err) => log.error('Failed to refresh after chain change', err))
@@ -115,7 +110,7 @@ export function useWallet() {
     }
   }, [refreshState])
 
-  // ── Public API ─────────────────────────────────────────────────────────────
+
   const connect = useCallback(async () => {
     const provider = getProvider()
     if (!provider) {
@@ -146,8 +141,6 @@ export function useWallet() {
   }, [refreshState])
 
   const disconnect = useCallback(() => {
-    // MetaMask does not expose a programmatic disconnect API.
-    // We simply clear the dApp-side state; the user can revoke access via MetaMask.
     log.info('Wallet disconnected — dApp state cleared')
     setState(INITIAL)
   }, [])

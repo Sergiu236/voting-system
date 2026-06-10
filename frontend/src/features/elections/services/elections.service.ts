@@ -1,8 +1,3 @@
-// ── Elections Service (Infrastructure layer) ───────────────────────────────────
-// All blockchain reads live here.
-// Accepts contract instances from useContracts — no React, no UI logic.
-// Returns typed domain models, never raw ethers types.
-
 import type { Contract, ContractRunner } from 'ethers'
 import type { Election, ElectionState } from '../models/election.types'
 import type { Candidate } from '../models/candidate.types'
@@ -11,8 +6,6 @@ import { getBallot } from '@/contracts/contracts'
 import logger from '@/logger'
 
 const log = logger.withContext('ElectionsService')
-
-// ── Helpers ────────────────────────────────────────────────────────────────────
 
 function mapElectionState(raw: number): ElectionState {
   switch (raw) {
@@ -23,13 +16,6 @@ function mapElectionState(raw: number): ElectionState {
   }
 }
 
-// ── Election state ─────────────────────────────────────────────────────────────
-
-/**
- * Fetch the on-chain state for a single election.
- * @param electionManager - ElectionManager contract instance
- * @param id              - Election ID (>= 0)
- */
 export async function fetchElectionState(
   electionManager: Contract,
   id: number,
@@ -49,14 +35,6 @@ export async function fetchElectionState(
   }
 }
 
-// ── Candidates ─────────────────────────────────────────────────────────────────
-
-/**
- * Fetch all candidates for an election, enriched with party, names and total votes.
- * @param candidateRegistry - CandidateRegistry contract instance
- * @param resultAggregator  - ResultAggregator contract instance
- * @param electionId        - Election ID
- */
 export async function fetchElectionCandidates(
   candidateRegistry: Contract,
   resultAggregator: Contract,
@@ -65,7 +43,7 @@ export async function fetchElectionCandidates(
   log.info(`Fetching candidates for election`, { electionId })
 
   try {
-    // 1. Get list of candidate IDs registered for this election
+    
     const rawIds: bigint[] = await candidateRegistry.getCandidates(BigInt(electionId))
     const ids = rawIds.map(Number)
     log.info(`Candidate IDs retrieved`, { electionId, count: ids.length, ids })
@@ -75,12 +53,11 @@ export async function fetchElectionCandidates(
       return []
     }
 
-    // 2. Fetch party, names, and vote totals in parallel for each candidate
     const candidates: Candidate[] = await Promise.all(
       ids.map(async (candidateId): Promise<Candidate> => {
         const [party, names, totalVotesBigInt] = await Promise.all([
-          candidateRegistry.getParty(BigInt(candidateId)) as Promise<string>,
-          candidateRegistry.getCandidateNames(BigInt(candidateId)) as Promise<string[]>,
+          candidateRegistry.getParty(BigInt(electionId), BigInt(candidateId)) as Promise<string>,
+          candidateRegistry.getCandidateNames(BigInt(electionId), BigInt(candidateId)) as Promise<string[]>,
           resultAggregator.getTotalVotes(
             BigInt(electionId),
             BigInt(candidateId),
@@ -103,16 +80,11 @@ export async function fetchElectionCandidates(
   }
 }
 
-// ── Combined election details ──────────────────────────────────────────────────
-
 export interface ElectionDetails {
   election: Election
   candidates: Candidate[]
 }
 
-/**
- * Fetch full election details: state + candidates + votes.
- */
 export async function fetchElectionDetails(
   electionManager: Contract,
   candidateRegistry: Contract,
@@ -135,14 +107,6 @@ export async function fetchElectionDetails(
   return { election, candidates }
 }
 
-// ── Ballot address ─────────────────────────────────────────────────────────────
-
-/**
- * Resolve the deployed Ballot contract address for an election shard.
- * @param electionManager - ElectionManager contract instance
- * @param electionId      - Election ID
- * @param shardId         - Shard index (default 0)
- */
 export async function fetchBallotAddress(
   electionManager: Contract,
   electionId: number,
@@ -163,19 +127,6 @@ export async function fetchBallotAddress(
   }
 }
 
-// ── Cast vote ──────────────────────────────────────────────────────────────────
-
-/**
- * Submit a vote to a specific Ballot contract.
- * Waits for the transaction to be mined and returns a typed receipt.
- *
- * @param ballotAddress - Address of the deployed Ballot contract
- * @param runner        - Signer (must be a wallet signer for write operations)
- * @param index         - Voter's index in the Merkle tree
- * @param voterHash     - Voter's leaf hash (bytes32 hex string)
- * @param proof         - Merkle proof path (array of bytes32 hex strings)
- * @param candidateId   - Candidate ID to vote for
- */
 export async function castVote(
   ballotAddress: string,
   runner: ContractRunner,

@@ -54,11 +54,37 @@ class MerkleProofService {
 
     const proof = tree.getHexProof(targetLeaf);
 
+    const voterHash = this.abiCoder.encode(["address"], [normalizedTarget]);
+
     return {
       index,
-      voterHash: `0x${targetLeaf.toString("hex")}`,
+      voterHash,
       proof,
     };
+  }
+
+  public async getVoterIndex(
+    electionId: number,
+    voterAddress: string,
+  ): Promise<{ electionId: number; voterAddress: string; index: number }> {
+    const voters = await voterDataService.getVoterAddressesByElection(electionId);
+
+    if (voters.length === 0) {
+      throw new AppError("No voters found for election", 404, { electionId });
+    }
+
+    const normalizedVoters = voters.map((address) => getAddress(address));
+    const normalizedTarget = getAddress(voterAddress);
+    const index = normalizedVoters.findIndex((address) => address === normalizedTarget);
+
+    if (index < 0) {
+      throw new AppError("Voter address not found in election list", 404, {
+        electionId,
+        voterAddress: normalizedTarget,
+      });
+    }
+
+    return { electionId, voterAddress: normalizedTarget, index };
   }
 
   public async getMerkleRoot(electionId: number): Promise<MerkleRootResponse> {

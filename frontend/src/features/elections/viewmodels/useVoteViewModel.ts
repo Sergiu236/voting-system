@@ -1,9 +1,3 @@
-// ── useVoteViewModel ────────────────────────────────────────────────────────────
-// ViewModel for the voting action on ElectionDetailsPage.
-// One instance per page — tracks which candidate is being voted for,
-// voter credentials (index / hash / proof), and the full tx lifecycle.
-// No JSX, no contract calls — delegates entirely to elections.service.ts.
-
 import { useState, useCallback } from 'react'
 import { useWallet } from '@/web3/useWallet'
 import { castVote } from '../services/elections.service'
@@ -14,24 +8,20 @@ import logger from '@/logger'
 
 const log = logger.withContext('useVoteViewModel')
 
-// ── ViewModel public shape ─────────────────────────────────────────────────────
-
 export interface VoteViewModel {
-  /** Submit a vote for the given candidateId using backend-generated proof */
+  
   vote: (candidateId: number) => Promise<void>
-  /** Reset vote states */
+  
   reset: () => void
 
-  /** Proof generation state (separate from tx state) */
   isGeneratingProof: boolean
   pendingProofCandidateId: number | null
   proofError: string | null
 
-  /** Transaction lifecycle state */
   txState: TxState
-  /** Which candidateId the in-flight tx is for (null when idle/done) */
+  
   pendingCandidateId: number | null
-  /** Which candidateId succeeded on the last confirmed tx */
+  
   successCandidateId: number | null
 }
 

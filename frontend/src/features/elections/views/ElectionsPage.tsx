@@ -1,6 +1,3 @@
-// ── ElectionsPage (View) ────────────────────────────────────────────────────────
-// Route: "/"
-// Pure UI — consumes useElectionListViewModel, no direct contract calls.
 
 import { Link } from 'react-router-dom'
 import { useElectionListViewModel } from '../viewmodels/useElectionListViewModel'
@@ -57,7 +54,6 @@ export default function ElectionsPage() {
           </button>
         </div>
 
-        {/* ── States ── */}
         {isLoading && <ElectionLookupSkeleton />}
 
         {error && !isLoading && <ErrorMessage message={error} />}

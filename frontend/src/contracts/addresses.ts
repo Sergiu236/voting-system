@@ -42,7 +42,6 @@ export const ADDRESSES: ContractAddresses = addressMap[network]
 
 log.info(`Active network: ${network}`)
 
-// Warn about any contracts whose address was not provided
 const missing = (Object.entries(ADDRESSES) as [string, string | undefined][])
   .filter(([, addr]) => !addr)
   .map(([name]) => name)

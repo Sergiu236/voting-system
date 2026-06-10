@@ -1,8 +1,3 @@
-// ── ElectionDetailsPage (View) ─────────────────────────────────────────────────
-// Route: "/election/:id"
-// Pure UI — consumes useElectionDetailsViewModel + useVoteViewModel.
-// No direct contract calls.
-
 import { useParams, Link } from 'react-router-dom'
 import { useElectionDetailsViewModel } from '../viewmodels/useElectionDetailsViewModel'
 import { useVoteViewModel } from '../viewmodels/useVoteViewModel'
@@ -30,7 +25,7 @@ export default function ElectionDetailsPage() {
 
   return (
     <div className="space-y-6">
-      {/* ── Back nav ── */}
+      {}
       <Link
         to="/"
         className="inline-flex items-center gap-1 text-sm text-zinc-400 hover:text-zinc-200 transition"
@@ -38,7 +33,7 @@ export default function ElectionDetailsPage() {
         ← Back to Elections
       </Link>
 
-      {/* ── Header ── */}
+      {}
       <div className="flex items-center gap-3 flex-wrap">
         <h1 className="text-2xl font-bold text-white">
           Election{' '}
@@ -49,17 +44,14 @@ export default function ElectionDetailsPage() {
         {election && <ElectionStateBadge state={election.state} />}
       </div>
 
-      {/* ── Loading ── */}
       {isLoading && <ElectionDetailsSkeleton />}
 
-      {/* ── Error ── */}
       {error && !isLoading && <ErrorMessage message={error} />}
 
-      {/* ── Content ── */}
       {!isLoading && !error && election && (
         <div className="space-y-6">
 
-          {/* Election meta */}
+          {}
           <div className="rounded-xl border border-zinc-700 bg-zinc-800 p-5 flex items-center justify-between flex-wrap gap-3">
             <div className="space-y-1">
               <p className="text-xs text-zinc-500 uppercase tracking-wide">Election ID</p>
@@ -71,7 +63,6 @@ export default function ElectionDetailsPage() {
             </div>
           </div>
 
-          {/* ── Voting status section (Active elections only) ── */}
           {isActive && (
             <section className="rounded-xl border border-violet-800/60 bg-violet-950/30 p-5 space-y-4">
               <h2 className="text-sm font-semibold text-violet-300 uppercase tracking-wide">
@@ -112,7 +103,6 @@ export default function ElectionDetailsPage() {
             </section>
           )}
 
-          {/* ── Candidates section ── */}
           <section className="space-y-4">
             <div className="flex items-center justify-between">
               <h2 className="text-lg font-semibold text-white">

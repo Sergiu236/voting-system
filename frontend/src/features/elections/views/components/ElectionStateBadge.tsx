@@ -1,6 +1,3 @@
-// ── ElectionStateBadge ─────────────────────────────────────────────────────────
-// Small pill badge that renders the election state with matching colour.
-// Pure presentational — receives the string label from the ViewModel.
 
 import type { ElectionState } from '../../models/election.types'
 

@@ -5,6 +5,12 @@ export interface GenerateProofRequestBody {
   voterAddress: string;
 }
 
+export interface GenerateTallyProofRequestBody {
+  electionId: number;
+  candidateIds: number[];
+  votes: number[];
+}
+
 interface ValidationSuccess {
   success: true;
   data: GenerateProofRequestBody;
@@ -90,6 +96,72 @@ export const validateElectionIdParam = (electionIdRaw: string): ElectionIdValida
     success: true,
     data: {
       electionId,
+    },
+  };
+};
+
+interface TallyProofValidationSuccess {
+  success: true;
+  data: GenerateTallyProofRequestBody;
+}
+
+type TallyProofValidationResult = TallyProofValidationSuccess | ValidationFailure;
+
+export const validateGenerateTallyProofRequest = (payload: unknown): TallyProofValidationResult => {
+  const issues: string[] = [];
+
+  if (!payload || typeof payload !== "object") {
+    return {
+      success: false,
+      error: {
+        message: "Request body must be an object",
+        issues: ["Invalid JSON payload"],
+      },
+    };
+  }
+
+  const body = payload as Record<string, unknown>;
+
+  if (!Number.isInteger(body.electionId) || (body.electionId as number) < 0) {
+    issues.push("electionId must be a non-negative integer");
+  }
+
+  if (!Array.isArray(body.candidateIds) || body.candidateIds.length === 0) {
+    issues.push("candidateIds must be a non-empty array");
+  } else if (!(body.candidateIds as unknown[]).every((x) => Number.isInteger(x) && (x as number) >= 0)) {
+    issues.push("every element of candidateIds must be a non-negative integer");
+  }
+
+  if (!Array.isArray(body.votes) || body.votes.length === 0) {
+    issues.push("votes must be a non-empty array");
+  } else if (!(body.votes as unknown[]).every((x) => Number.isInteger(x) && (x as number) >= 0)) {
+    issues.push("every element of votes must be a non-negative integer");
+  }
+
+  if (
+    Array.isArray(body.candidateIds) &&
+    Array.isArray(body.votes) &&
+    body.candidateIds.length !== body.votes.length
+  ) {
+    issues.push("candidateIds and votes must have the same length");
+  }
+
+  if (issues.length > 0) {
+    return {
+      success: false,
+      error: {
+        message: "Validation failed",
+        issues,
+      },
+    };
+  }
+
+  return {
+    success: true,
+    data: {
+      electionId: body.electionId as number,
+      candidateIds: body.candidateIds as number[],
+      votes: body.votes as number[],
     },
   };
 };

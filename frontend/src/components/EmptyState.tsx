@@ -1,5 +1,3 @@
-// ── EmptyState ─────────────────────────────────────────────────────────────────
-// Reusable empty-state placeholder. No logic, pure presentational.
 
 interface EmptyStateProps {
   title?: string

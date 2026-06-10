@@ -1,13 +1,8 @@
-// ── AdminPage (View) ───────────────────────────────────────────────────────────
-// Route: "/admin"
-// Pure UI — consumes useAdminViewModel. No direct contract calls.
-// Three independent action panels: Create Election, Start Election, Finalize Election.
-
 import { useAdminViewModel } from '../viewmodels/useAdminViewModel'
 import TxBanner from '@/components/TxBanner'
 import WalletGuard from '@/components/WalletGuard'
+import TallyProofModal from './components/TallyProofModal'
 
-// ── Main view ─────────────────────────────────────────────────────────────────
 export default function AdminPage() {
   const vm = useAdminViewModel()
 
@@ -22,7 +17,7 @@ export default function AdminPage() {
       </div>
 
       <WalletGuard isConnected={vm.isWalletConnected} message="Connect your wallet to use admin actions.">
-      {/* ── 1. Create Election ─────────────────────────────────────────────── */}
+      {}
       <section className="rounded-xl border border-zinc-700 bg-zinc-800 p-6 space-y-4">
         <h2 className="text-base font-semibold text-white">Create Election</h2>
 
@@ -72,7 +67,7 @@ export default function AdminPage() {
         <TxBanner txState={vm.createTx} onReset={vm.resetCreate} className="mt-3" />
       </section>
 
-      {/* ── 2. Voter Registry ──────────────────────────────────────────────── */}
+      {}
       <section className="rounded-xl border border-zinc-700 bg-zinc-800 p-6 space-y-4">
         <h2 className="text-base font-semibold text-white">Voter Registry</h2>
 
@@ -150,7 +145,7 @@ export default function AdminPage() {
         </div>
       </section>
 
-      {/* ── 3. Register Candidates ─────────────────────────────────────────── */}
+      {}
       <section className="rounded-xl border border-zinc-700 bg-zinc-800 p-6 space-y-4">
         <div>
           <h2 className="text-base font-semibold text-white">Register Candidates</h2>
@@ -209,7 +204,7 @@ export default function AdminPage() {
         <TxBanner txState={vm.registerCandidatesTx} onReset={vm.resetRegisterCandidates} className="mt-3" />
       </section>
 
-      {/* ── 4. Candidates Viewer ───────────────────────────────────────────── */}
+      {}
       <section className="rounded-xl border border-zinc-700 bg-zinc-800 p-6 space-y-4">
         <h2 className="text-base font-semibold text-white">View Candidates</h2>
 
@@ -235,7 +230,7 @@ export default function AdminPage() {
         </button>
       </section>
 
-      {/* ── 5. Start Election ──────────────────────────────────────────────── */}
+      {}
       <section className="rounded-xl border border-zinc-700 bg-zinc-800 p-6 space-y-4">
         <h2 className="text-base font-semibold text-white">Start Election</h2>
 
@@ -264,58 +259,47 @@ export default function AdminPage() {
         <TxBanner txState={vm.startTx} onReset={vm.resetStart} className="mt-3" />
       </section>
 
-      {/* ── 6. Finalize Election ───────────────────────────────────────────── */}
+      {}
       <section className="rounded-xl border border-zinc-700 bg-zinc-800 p-6 space-y-4">
-        <h2 className="text-base font-semibold text-white">Finalize Election</h2>
+        <div>
+          <h2 className="text-base font-semibold text-white">Finalize Election</h2>
+          <p className="mt-0.5 text-xs text-zinc-400">
+            Reads the on-chain tally, computes proof data via the backend, then lets you review
+            before submitting the on-chain finalizeElection call.
+          </p>
+        </div>
 
-        <div className="space-y-3">
-          <div className="space-y-1">
-            <label className="block text-xs text-zinc-400">Election ID</label>
-            <select
-              value={vm.finalizeForm.electionId}
-              onChange={e => vm.setFinalizeForm({ electionId: e.target.value })}
-              className="w-full rounded-lg border border-zinc-600 bg-zinc-700 px-3 py-2 text-sm text-white placeholder-zinc-500 focus:border-violet-500 focus:outline-none"
-            >
-              <option value="">Select election</option>
-              {vm.storedElections.map(election => (
-                <option key={election.id} value={election.id}>{`#${election.id} — ${election.name}`}</option>
-              ))}
-            </select>
-          </div>
-          <div className="space-y-1">
-            <label className="block text-xs text-zinc-400">Proof (hex bytes)</label>
-            <textarea
-              rows={3}
-              value={vm.finalizeForm.proof}
-              onChange={e => vm.setFinalizeForm({ proof: e.target.value })}
-              placeholder="0x…"
-              className="w-full rounded-lg border border-zinc-600 bg-zinc-700 px-3 py-2 text-sm font-mono text-white placeholder-zinc-500 focus:border-violet-500 focus:outline-none resize-none"
-            />
-          </div>
-          <div className="space-y-1">
-            <label className="block text-xs text-zinc-400">Public Inputs (hex bytes)</label>
-            <textarea
-              rows={3}
-              value={vm.finalizeForm.publicInputs}
-              onChange={e => vm.setFinalizeForm({ publicInputs: e.target.value })}
-              placeholder="0x…"
-              className="w-full rounded-lg border border-zinc-600 bg-zinc-700 px-3 py-2 text-sm font-mono text-white placeholder-zinc-500 focus:border-violet-500 focus:outline-none resize-none"
-            />
-          </div>
+        <div className="space-y-1">
+          <label className="block text-xs text-zinc-400">Election ID</label>
+          <select
+            value={vm.finalizeForm.electionId}
+            onChange={e => {
+              vm.setFinalizeForm({ electionId: e.target.value })
+              vm.resetPrepareFinalize()
+            }}
+            className="w-full rounded-lg border border-zinc-600 bg-zinc-700 px-3 py-2 text-sm text-white placeholder-zinc-500 focus:border-violet-500 focus:outline-none"
+          >
+            <option value="">Select election</option>
+            {vm.storedElections.map(election => (
+              <option key={election.id} value={election.id}>{`#${election.id} — ${election.name}`}</option>
+            ))}
+          </select>
         </div>
 
         <button
-          onClick={vm.submitFinalize}
-          disabled={vm.finalizeTx.isPending || !vm.isWalletConnected}
+          onClick={vm.prepareFinalizeElection}
+          disabled={vm.prepareFinalizeTx.isPending || !vm.isWalletConnected}
           className="w-full rounded-lg bg-emerald-700 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-emerald-600 disabled:cursor-not-allowed disabled:opacity-50"
         >
-          {vm.finalizeTx.isPending ? 'Finalizing…' : 'Finalize Election'}
+          {vm.prepareFinalizeTx.isPending ? 'Fetching results…' : 'Finalize Election'}
         </button>
 
-        <TxBanner txState={vm.finalizeTx} onReset={vm.resetFinalize} className="mt-3" />
+        {vm.prepareFinalizeTx.status === 'error' && (
+          <p className="text-xs text-red-400">{vm.prepareFinalizeTx.error}</p>
+        )}
       </section>
 
-      {/* ── 7. Role Management ─────────────────────────────────────────────── */}
+      {}
       <section className="rounded-xl border border-zinc-700 bg-zinc-800 p-6 space-y-4">
         <div>
           <h2 className="text-base font-semibold text-white">Role Management</h2>
@@ -426,6 +410,16 @@ export default function AdminPage() {
             </div>
           </div>
         </div>
+      )}
+
+      {vm.showTallyProofModal && vm.tallyProofData && (
+        <TallyProofModal
+          data={vm.tallyProofData}
+          finalizeTx={vm.finalizeTx}
+          onConfirm={vm.submitFinalize}
+          onClose={vm.closeTallyProofModal}
+          onReset={vm.resetFinalize}
+        />
       )}
     </div>
   )

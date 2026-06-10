@@ -1,8 +1,3 @@
-// ── useElectionDetailsViewModel ─────────────────────────────────────────────────
-// ViewModel for ElectionDetailsPage.
-// Reads election ID from the route, orchestrates service calls for full details.
-// Exposes clean, view-friendly properties — no ethers types, no contract logic.
-
 import { useState, useEffect, useCallback } from 'react'
 import { type Log, id } from 'ethers'
 import { useContracts } from '@/web3/useContracts'
@@ -14,15 +9,15 @@ import logger from '@/logger'
 const log = logger.withContext('useElectionDetailsViewModel')
 
 export interface ElectionDetailsViewModel {
-  /** The resolved election domain model, null while loading */
+  
   election: Election | null
-  /** All candidates for this election, empty while loading */
+  
   candidates: Candidate[]
-  /** Resolved ballot contract address for shard 0, null while loading */
+  
   ballotAddress: string | null
-  /** True while any contract call is in flight */
+  
   isLoading: boolean
-  /** Error message if any call failed, null otherwise */
+  
   error: string | null
 }
 

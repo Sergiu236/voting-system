@@ -13,7 +13,6 @@ import {
 } from '@/contracts/contracts'
 import { useWallet } from './useWallet'
 
-// Read-only fallback provider — lazy singleton so we don't create multiple WS/HTTP conns.
 let _readOnlyProvider: JsonRpcProvider | null = null
 function getReadOnlyProvider(): JsonRpcProvider {
   if (!_readOnlyProvider) {
@@ -37,7 +36,6 @@ export function useContracts() {
     return getReadOnlyProvider()
   }, [provider, signer])
 
-  // Prefer signer > connected provider > read-only
   const runner: ContractRunner = useMemo(() => {
     if (signer) {
       log.info('Using signer as contract runner')
@@ -61,7 +59,6 @@ export function useContracts() {
         rbacProxy:         getRbacProxy(ADDRESSES.RbacProxy, runner),
       }
 
-      // Surface any contracts that could not be instantiated due to missing addresses.
       const nulled = (Object.entries(built) as [string, unknown][])
         .filter(([, v]) => v === null)
         .map(([k]) => k)

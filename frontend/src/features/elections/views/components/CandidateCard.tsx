@@ -1,11 +1,6 @@
-// ── CandidateCard ──────────────────────────────────────────────────────────────
-// Displays a single candidate's information + optional vote action.
-// Pure presentational — receives props from the ViewModel via ElectionDetailsPage.
-// No hooks, no direct contract calls.
 
 import type { Candidate } from '../../models/candidate.types'
 
-// Vote action props are optional so the card is reusable in read-only contexts.
 export interface VoteActionProps {
   onVote: () => void
   isProofLoading: boolean

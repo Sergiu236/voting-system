@@ -1,22 +1,18 @@
-// ── useAdminViewModel ──────────────────────────────────────────────────────────
-// ViewModel for AdminPage.
-// Orchestrates all admin write operations: createElection, startElection,
-// finalizeElection. Each action has its own isolated TxState so the UI can
-// track all three independently.
-// No JSX, no contract calls — delegates to admin.service.ts.
-
 import { useState, useCallback } from 'react'
 import { useContracts } from '@/web3/useContracts'
 import { useWallet } from '@/web3/useWallet'
 import {
   type CandidateViewItem,
   type StoredElection,
+  type TallyProofResponse,
   createElection as svcCreateElection,
   fetchMerkleRootFromBackend,
   fetchCandidatesFromBackend,
   registerCandidatesOnChain,
   getCandidatesByElection,
   getSnapshotMerkleRoot,
+  getElectionResults,
+  fetchTallyProofFromBackend,
   startElection as svcStartElection,
   finalizeElection as svcFinalizeElection,
   snapshotVoters,
@@ -61,8 +57,6 @@ function writeStoredElections(elections: StoredElection[]) {
   window.localStorage.setItem(ELECTION_STORAGE_KEY, JSON.stringify(elections))
 }
 
-// ── Form input shapes ──────────────────────────────────────────────────────────
-
 export interface CreateElectionForm {
   name: string
   shardCount: string
@@ -74,8 +68,6 @@ export interface StartElectionForm {
 
 export interface FinalizeElectionForm {
   electionId: string
-  proof: string
-  publicInputs: string
 }
 
 export interface RoleAssignmentForm {
@@ -84,34 +76,37 @@ export interface RoleAssignmentForm {
   action: 'grant' | 'revoke'
 }
 
-// ── ViewModel public shape ─────────────────────────────────────────────────────
-
 export interface AdminViewModel {
   isWalletConnected: boolean
   storedElections: StoredElection[]
 
-  // ── Create Election ──────────────────────────────────────────────────────────
   createForm: CreateElectionForm
   setCreateForm: (form: Partial<CreateElectionForm>) => void
   submitCreate: () => Promise<void>
   createTx: TxState
-  /** Election ID returned by the last successful create */
+  
   createdElectionId: number | null
   resetCreate: () => void
 
-  // ── Start Election ───────────────────────────────────────────────────────────
   startForm: StartElectionForm
   setStartForm: (form: Partial<StartElectionForm>) => void
   submitStart: () => Promise<void>
   startTx: TxState
   resetStart: () => void
 
-  // ── Finalize Election ────────────────────────────────────────────────────────
   finalizeForm: FinalizeElectionForm
   setFinalizeForm: (form: Partial<FinalizeElectionForm>) => void
+  
+  prepareFinalizeElection: () => Promise<void>
+  prepareFinalizeTx: TxState
+  resetPrepareFinalize: () => void
+  
   submitFinalize: () => Promise<void>
   finalizeTx: TxState
   resetFinalize: () => void
+  tallyProofData: TallyProofResponse | null
+  showTallyProofModal: boolean
+  closeTallyProofModal: () => void
 
   selectedElectionForRoot: string
   setSelectedElectionForRoot: (value: string) => void
@@ -138,7 +133,6 @@ export interface AdminViewModel {
   loadCandidates: () => Promise<void>
   closeCandidateView: () => void
 
-  // ── Register Candidates ──────────────────────────────────────────────────────
   selectedElectionForRegisterCandidates: string
   setSelectedElectionForRegisterCandidates: (value: string) => void
   backendCandidatesPreview: CandidateViewItem[]
@@ -148,7 +142,6 @@ export interface AdminViewModel {
   submitRegisterCandidates: () => Promise<void>
   resetRegisterCandidates: () => void
 
-  // ── Role Management ──────────────────────────────────────────────────────────
   roleAssignmentForm: RoleAssignmentForm
   setRoleAssignmentForm: (form: Partial<RoleAssignmentForm>) => void
   submitRoleAssignment: () => Promise<void>
@@ -157,29 +150,25 @@ export interface AdminViewModel {
   availableRoles: string[]
 }
 
-// ── Hook implementation ────────────────────────────────────────────────────────
-
 export function useAdminViewModel(): AdminViewModel {
-  const { electionManager, voterRegistry, candidateRegistry, rbacProxy } = useContracts()
+  const { electionManager, voterRegistry, candidateRegistry, rbacProxy, resultAggregator } = useContracts()
   const { signer, account } = useWallet()
   const [storedElections, setStoredElections] = useState<StoredElection[]>(() => readStoredElections())
 
-  // ── Create Election state ────────────────────────────────────────────────────
   const [createForm, setCreateFormState] = useState<CreateElectionForm>({ name: '', shardCount: '1' })
   const [createTx, setCreateTx] = useState<TxState>(INITIAL_TX_STATE)
   const [createdElectionId, setCreatedElectionId] = useState<number | null>(null)
 
-  // ── Start Election state ─────────────────────────────────────────────────────
   const [startForm, setStartFormState] = useState<StartElectionForm>({ electionId: '' })
   const [startTx, setStartTx] = useState<TxState>(INITIAL_TX_STATE)
 
-  // ── Finalize Election state ──────────────────────────────────────────────────
   const [finalizeForm, setFinalizeFormState] = useState<FinalizeElectionForm>({
     electionId: '',
-    proof: '0x',
-    publicInputs: '0x',
   })
+  const [prepareFinalizeTx, setPrepareFinalizeTx] = useState<TxState>(INITIAL_TX_STATE)
   const [finalizeTx, setFinalizeTx] = useState<TxState>(INITIAL_TX_STATE)
+  const [tallyProofData, setTallyProofData] = useState<TallyProofResponse | null>(null)
+  const [showTallyProofModal, setShowTallyProofModal] = useState(false)
 
   const [selectedElectionForRoot, setSelectedElectionForRoot] = useState<string>('')
   const [backendMerkleRoot, setBackendMerkleRoot] = useState<string | null>(null)
@@ -196,13 +185,11 @@ export function useAdminViewModel(): AdminViewModel {
   const [candidateViewError, setCandidateViewError] = useState<string | null>(null)
   const [candidateViewOpen, setCandidateViewOpen] = useState(false)
 
-  // ── Register Candidates state ────────────────────────────────────────────────
   const [selectedElectionForRegisterCandidates, setSelectedElectionForRegisterCandidates] = useState<string>('')
   const [backendCandidatesPreview, setBackendCandidatesPreview] = useState<CandidateViewItem[]>([])
   const [backendCandidatesPreviewError, setBackendCandidatesPreviewError] = useState<string | null>(null)
   const [registerCandidatesTx, setRegisterCandidatesTx] = useState<TxState>(INITIAL_TX_STATE)
 
-  // ── Role assignment state ────────────────────────────────────────────────────────────
   const [roleAssignmentForm, setRoleAssignmentFormState] = useState<RoleAssignmentForm>({
     address: '',
     role: Object.keys(RBAC_ROLES)[0],
@@ -210,7 +197,6 @@ export function useAdminViewModel(): AdminViewModel {
   })
   const [roleAssignmentTx, setRoleAssignmentTx] = useState<TxState>(INITIAL_TX_STATE)
 
-  // ── Guard: must have signer ──────────────────────────────────────────────────
   function requireSigner(label: string): boolean {
     if (!signer) {
       const msg = 'Wallet not connected — please connect MetaMask'
@@ -220,8 +206,6 @@ export function useAdminViewModel(): AdminViewModel {
     return true
   }
 
-  // ── Guard: contract must be available (address present in .env) ───────────────
-  // Type predicate: narrows `T | null` → `T` so TypeScript is happy downstream.
   function requireContract<T>(contract: T | null, name: string, label: string): contract is T {
     if (!contract) {
       log.error(`${label}: "${name}" contract unavailable — add its address to .env`)
@@ -230,7 +214,6 @@ export function useAdminViewModel(): AdminViewModel {
     return true
   }
 
-  // ── setForm helpers ──────────────────────────────────────────────────────────
   const setCreateForm = useCallback((patch: Partial<CreateElectionForm>) => {
     setCreateFormState((prev) => ({ ...prev, ...patch }))
   }, [])
@@ -247,7 +230,6 @@ export function useAdminViewModel(): AdminViewModel {
     setRoleAssignmentFormState((prev) => ({ ...prev, ...patch }))
   }, [])
 
-  // ── submitCreate ─────────────────────────────────────────────────────────────
   const submitCreate = useCallback(async () => {
     if (!requireSigner('submitCreate')) {
       setCreateTx({ status: 'error', isPending: false, isSuccess: false, txHash: null, error: 'Wallet not connected' })
@@ -273,7 +255,7 @@ export function useAdminViewModel(): AdminViewModel {
     setCreatedElectionId(null)
 
     try {
-      // Use electionManager with signer attached via useContracts (signer-preferred runner)
+      
       const { electionId, receipt } = await svcCreateElection(electionManager, createForm.name.trim(), shards)
       setCreatedElectionId(electionId)
       setStoredElections((prev) => {
@@ -281,9 +263,9 @@ export function useAdminViewModel(): AdminViewModel {
         const existingIndex = next.findIndex((entry) => entry.id === electionId)
 
         if (existingIndex >= 0) {
-          next[existingIndex] = { id: electionId, name: createForm.name.trim() }
+          next[existingIndex] = { id: electionId, name: createForm.name.trim(), shardCount: shards }
         } else {
-          next.push({ id: electionId, name: createForm.name.trim() })
+          next.push({ id: electionId, name: createForm.name.trim(), shardCount: shards })
         }
 
         next.sort((a, b) => a.id - b.id)
@@ -297,9 +279,8 @@ export function useAdminViewModel(): AdminViewModel {
       log.error('submitCreate failed', { error: message })
       setCreateTx({ status: 'error', isPending: false, isSuccess: false, txHash: null, error: message })
     }
-  }, [electionManager, createForm, signer]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [electionManager, createForm, signer]) 
 
-  // ── submitStart ──────────────────────────────────────────────────────────────
   const submitStart = useCallback(async () => {
     if (!requireSigner('submitStart')) {
       setStartTx({ status: 'error', isPending: false, isSuccess: false, txHash: null, error: 'Wallet not connected' })
@@ -328,17 +309,55 @@ export function useAdminViewModel(): AdminViewModel {
       log.error('submitStart failed', { error: message })
       setStartTx({ status: 'error', isPending: false, isSuccess: false, txHash: null, error: message })
     }
-  }, [electionManager, startForm, signer]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [electionManager, startForm, signer]) 
 
-  // ── submitFinalize ────────────────────────────────────────────────────────────
+  const prepareFinalizeElection = useCallback(async () => {
+    if (!requireSigner('prepareFinalizeElection')) {
+      setPrepareFinalizeTx({ status: 'error', isPending: false, isSuccess: false, txHash: null, error: 'Wallet not connected' })
+      return
+    }
+    const id = parseInt(finalizeForm.electionId, 10)
+    if (isNaN(id) || id < 0) {
+      setPrepareFinalizeTx({ status: 'error', isPending: false, isSuccess: false, txHash: null, error: 'Invalid election ID' })
+      return
+    }
+
+    const { resultAggregator: raContract } = { resultAggregator }
+    if (!requireContract(raContract, 'ResultAggregator', 'prepareFinalizeElection')) {
+      setPrepareFinalizeTx({ status: 'error', isPending: false, isSuccess: false, txHash: null, error: 'ResultAggregator contract not available — check .env' })
+      return
+    }
+
+    log.info('prepareFinalizeElection triggered', { electionId: id })
+    setPrepareFinalizeTx({ status: 'pending', isPending: true, isSuccess: false, txHash: null, error: null })
+    setTallyProofData(null)
+
+    try {
+      
+      const { candidateIds, votes } = await getElectionResults(raContract, id)
+      log.info('On-chain tally read', { electionId: id, candidateIds, votes })
+
+      const proofData = await fetchTallyProofFromBackend(id, candidateIds, votes)
+      log.info('Tally proof received from backend', { electionId: id })
+
+      setTallyProofData(proofData)
+      setFinalizeTx(INITIAL_TX_STATE)
+      setPrepareFinalizeTx({ status: 'success', isPending: false, isSuccess: true, txHash: null, error: null })
+      setShowTallyProofModal(true)
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err)
+      log.error('prepareFinalizeElection failed', { error: message })
+      setPrepareFinalizeTx({ status: 'error', isPending: false, isSuccess: false, txHash: null, error: message })
+    }
+  }, [finalizeForm, resultAggregator, signer]) 
+
   const submitFinalize = useCallback(async () => {
     if (!requireSigner('submitFinalize')) {
       setFinalizeTx({ status: 'error', isPending: false, isSuccess: false, txHash: null, error: 'Wallet not connected' })
       return
     }
-    const id = parseInt(finalizeForm.electionId, 10)
-    if (isNaN(id) || id < 0) {
-      setFinalizeTx({ status: 'error', isPending: false, isSuccess: false, txHash: null, error: 'Invalid election ID' })
+    if (!tallyProofData) {
+      setFinalizeTx({ status: 'error', isPending: false, isSuccess: false, txHash: null, error: 'No proof data available — run Prepare first' })
       return
     }
 
@@ -347,32 +366,44 @@ export function useAdminViewModel(): AdminViewModel {
       return
     }
 
-    log.info('submitFinalize triggered', { electionId: id })
+    const { electionId, proof, publicInputs } = { electionId: tallyProofData.inputs.electionId, proof: tallyProofData.proof, publicInputs: tallyProofData.publicInputs }
+    log.info('submitFinalize triggered', { electionId })
     setFinalizeTx({ status: 'pending', isPending: true, isSuccess: false, txHash: null, error: null })
 
     try {
       const receipt = await svcFinalizeElection(
         electionManager,
-        id,
-        finalizeForm.proof || '0x',
-        finalizeForm.publicInputs || '0x',
+        electionId,
+        proof,
+        publicInputs,
       )
       setFinalizeTx({ status: 'success', isPending: false, isSuccess: true, txHash: receipt.hash, error: null })
-      log.success('Election finalized via VM', { electionId: id, hash: receipt.hash })
+      log.success('Election finalized via VM', { electionId, hash: receipt.hash })
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err)
       log.error('submitFinalize failed', { error: message })
       setFinalizeTx({ status: 'error', isPending: false, isSuccess: false, txHash: null, error: message })
     }
-  }, [electionManager, finalizeForm, signer]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [electionManager, tallyProofData, signer]) 
 
-  // ── reset helpers ─────────────────────────────────────────────────────────────
   const resetCreate = useCallback(() => {
     setCreateTx(INITIAL_TX_STATE)
     setCreatedElectionId(null)
   }, [])
   const resetStart = useCallback(() => setStartTx(INITIAL_TX_STATE), [])
-  const resetFinalize = useCallback(() => setFinalizeTx(INITIAL_TX_STATE), [])
+  const resetFinalize = useCallback(() => {
+    setFinalizeTx(INITIAL_TX_STATE)
+  }, [])
+  const resetPrepareFinalize = useCallback(() => {
+    setPrepareFinalizeTx(INITIAL_TX_STATE)
+    setTallyProofData(null)
+    setShowTallyProofModal(false)
+  }, [])
+  const closeTallyProofModal = useCallback(() => {
+    if (!finalizeTx.isPending) {
+      setShowTallyProofModal(false)
+    }
+  }, [finalizeTx.isPending])
 
   const loadMerkleRoot = useCallback(async () => {
     const electionId = parseInt(selectedElectionForRoot, 10)
@@ -419,7 +450,7 @@ export function useAdminViewModel(): AdminViewModel {
       const message = err instanceof Error ? err.message : String(err)
       setSnapshotTx({ status: 'error', isPending: false, isSuccess: false, txHash: null, error: message })
     }
-  }, [voterRegistry, selectedElectionForRoot, backendMerkleRoot, signer]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [voterRegistry, selectedElectionForRoot, backendMerkleRoot, signer]) 
 
   const loadOnChainSnapshot = useCallback(async () => {
     const electionId = parseInt(selectedElectionForSnapshotView, 10)
@@ -473,7 +504,6 @@ export function useAdminViewModel(): AdminViewModel {
     setCandidateViewOpen(false)
   }, [])
 
-  // ── loadBackendCandidatesPreview ──────────────────────────────────────────────
   const loadBackendCandidatesPreview = useCallback(async () => {
     const electionId = parseInt(selectedElectionForRegisterCandidates, 10)
     if (isNaN(electionId) || electionId < 0) {
@@ -491,7 +521,6 @@ export function useAdminViewModel(): AdminViewModel {
     }
   }, [selectedElectionForRegisterCandidates])
 
-  // ── submitRegisterCandidates ──────────────────────────────────────────────────
   const submitRegisterCandidates = useCallback(async () => {
     if (!requireSigner('submitRegisterCandidates')) {
       setRegisterCandidatesTx({ status: 'error', isPending: false, isSuccess: false, txHash: null, error: 'Wallet not connected' })
@@ -520,7 +549,7 @@ export function useAdminViewModel(): AdminViewModel {
       log.error('submitRegisterCandidates failed', { error: message })
       setRegisterCandidatesTx({ status: 'error', isPending: false, isSuccess: false, txHash: null, error: message })
     }
-  }, [candidateRegistry, selectedElectionForRegisterCandidates, backendCandidatesPreview, signer]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [candidateRegistry, selectedElectionForRegisterCandidates, backendCandidatesPreview, signer]) 
 
   const resetRegisterCandidates = useCallback(() => setRegisterCandidatesTx(INITIAL_TX_STATE), [])
 
@@ -528,7 +557,6 @@ export function useAdminViewModel(): AdminViewModel {
     setSnapshotTx(INITIAL_TX_STATE)
   }, [])
 
-  // ── submitRoleAssignment ───────────────────────────────────────────────────────────
   const submitRoleAssignment = useCallback(async () => {
     if (!requireSigner('submitRoleAssignment')) {
       setRoleAssignmentTx({ status: 'error', isPending: false, isSuccess: false, txHash: null, error: 'Wallet not connected' })
@@ -561,7 +589,7 @@ export function useAdminViewModel(): AdminViewModel {
       log.error('submitRoleAssignment failed', { error: message })
       setRoleAssignmentTx({ status: 'error', isPending: false, isSuccess: false, txHash: null, error: message })
     }
-  }, [rbacProxy, roleAssignmentForm, signer]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [rbacProxy, roleAssignmentForm, signer]) 
 
   const resetRoleAssignment = useCallback(() => setRoleAssignmentTx(INITIAL_TX_STATE), [])
 
@@ -570,7 +598,10 @@ export function useAdminViewModel(): AdminViewModel {
     storedElections,
     createForm, setCreateForm, submitCreate, createTx, createdElectionId, resetCreate,
     startForm, setStartForm, submitStart, startTx, resetStart,
-    finalizeForm, setFinalizeForm, submitFinalize, finalizeTx, resetFinalize,
+    finalizeForm, setFinalizeForm,
+    prepareFinalizeElection, prepareFinalizeTx, resetPrepareFinalize,
+    submitFinalize, finalizeTx, resetFinalize,
+    tallyProofData, showTallyProofModal, closeTallyProofModal,
     selectedElectionForRoot,
     setSelectedElectionForRoot,
     backendMerkleRoot,

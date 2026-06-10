@@ -1,8 +1,3 @@
-// ── Admin Service (Infrastructure layer — write operations) ────────────────────
-// All admin-only blockchain writes live here.
-// Receives contract instances and a signer from the ViewModel.
-// Returns typed domain receipts — never raw ethers types.
-
 import { id as keccak256Id, type Contract } from 'ethers'
 import type { TxReceipt } from '@/types/tx.types'
 import logger from '@/logger'
@@ -14,6 +9,8 @@ const BACKEND_BASE_URL = import.meta.env.VITE_BACKEND_URL ?? 'http://localhost:4
 export interface StoredElection {
   id: number
   name: string
+  
+  shardCount?: number
 }
 
 export interface BackendMerkleRootResponse {
@@ -28,12 +25,6 @@ export interface CandidateViewItem {
   names: string[]
 }
 
-// ── Create election ────────────────────────────────────────────────────────────
-
-/**
- * Deploy a new election on-chain.
- * @returns The new election ID assigned by the contract.
- */
 export async function createElection(
   electionManager: Contract,
   name: string,
@@ -41,31 +32,19 @@ export async function createElection(
 ): Promise<{ electionId: number; receipt: TxReceipt }> {
   log.info(`Creating election`, { name, shardCount })
   try {
-    // ── Step 1: predict the election ID via simulation ──────────────────────
-    // eth_call (staticCall) fully executes createElection in a sandboxed fork,
-    // including the inner ballotFactory.deployBallot CREATE calls. The fork is
-    // discarded; only the return value is kept. This is safe and correct as long
-    // as no concurrent real transaction changes electionCounter between this
-    // simulation and the real tx below. In a single-admin setup that is guaranteed.
-    //
-    // NOTE: The ElectionManager ABI exposes no events, so the receipt logs
-    // cannot be used as a fallback to read the election ID. Do not remove this
-    // staticCall without first adding an ElectionCreated event to the contract.
+    
     let predictedElectionId: number
     try {
       const raw = await electionManager.createElection.staticCall(name, BigInt(shardCount))
       predictedElectionId = Number(raw)
       log.info(`staticCall predicted electionId`, { predictedElectionId })
     } catch (simErr: unknown) {
-      // If the simulation itself reverts, the real tx will revert for the same
-      // reason (auth failure, wrong state, etc.). Surface the simulation error
-      // directly — it is more informative than the tx revert that would follow.
+      
       const simMsg = simErr instanceof Error ? simErr.message : String(simErr)
       log.error(`createElection simulation (staticCall) reverted — aborting`, { error: simMsg })
       throw new Error(`Pre-flight simulation failed: ${simMsg}`)
     }
 
-    // ── Step 2: send the real transaction ───────────────────────────────────
     const tx = await electionManager.createElection(name, BigInt(shardCount))
     log.info(`createElection tx submitted`, { hash: tx.hash })
 
@@ -87,11 +66,6 @@ export async function createElection(
   }
 }
 
-// ── Start election ─────────────────────────────────────────────────────────────
-
-/**
- * Transition an election from Created → Active.
- */
 export async function startElection(
   electionManager: Contract,
   electionId: number,
@@ -119,13 +93,6 @@ export async function startElection(
   }
 }
 
-// ── Finalize election ──────────────────────────────────────────────────────────
-
-/**
- * Finalize an election with a ZK proof.
- * @param proof        - Proof bytes as a hex string (e.g. "0x...")
- * @param publicInputs - Public inputs bytes as a hex string (e.g. "0x...")
- */
 export async function finalizeElection(
   electionManager: Contract,
   electionId: number,
@@ -205,7 +172,63 @@ export async function getSnapshotMerkleRoot(voterRegistry: Contract, electionId:
   return await voterRegistry.getSnapshot(BigInt(electionId)) as string
 }
 
-// ── Candidate registration ─────────────────────────────────────────────────────
+export interface TallyProofInputs {
+  electionId: number
+  candidateIds: number[]
+  votes: number[]
+}
+
+export interface TallyProofResponse {
+  proof: string
+  publicInputs: string
+  inputs: TallyProofInputs
+}
+
+export async function getElectionResults(
+  resultAggregator: Contract,
+  electionId: number,
+): Promise<{ candidateIds: number[]; votes: number[] }> {
+  log.info('getElectionResults', { electionId })
+  const [rawIds, rawVotes]: [bigint[], bigint[]] =
+    await resultAggregator.getResults(BigInt(electionId))
+  return {
+    candidateIds: rawIds.map(Number),
+    votes: rawVotes.map(Number),
+  }
+}
+
+export async function fetchTallyProofFromBackend(
+  electionId: number,
+  candidateIds: number[],
+  votes: number[],
+): Promise<TallyProofResponse> {
+  const endpoint = `${BACKEND_BASE_URL}/generate-tally-proof`
+  const response = await fetch(endpoint, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ electionId, candidateIds, votes }),
+  })
+
+  const responseBody = (await response.json().catch(() => null)) as
+    | { message?: string }
+    | TallyProofResponse
+    | null
+
+  if (!response.ok) {
+    const message =
+      responseBody && 'message' in responseBody && typeof responseBody.message === 'string'
+        ? responseBody.message
+        : `Tally proof request failed (${response.status})`
+    throw new Error(message)
+  }
+
+  const result = responseBody as TallyProofResponse
+  if (typeof result?.proof !== 'string' || typeof result?.publicInputs !== 'string') {
+    throw new Error('Invalid tally proof response from backend')
+  }
+
+  return result
+}
 
 export interface BackendCandidatesResponse {
   electionId: number
@@ -213,9 +236,6 @@ export interface BackendCandidatesResponse {
   candidates: CandidateViewItem[]
 }
 
-/**
- * Fetch the candidate list for an election from the off-chain backend dataset.
- */
 export async function fetchCandidatesFromBackend(electionId: number): Promise<BackendCandidatesResponse> {
   const endpoint = `${BACKEND_BASE_URL}/candidates/${electionId}`
   const response = await fetch(endpoint)
@@ -240,9 +260,6 @@ export async function fetchCandidatesFromBackend(electionId: number): Promise<Ba
   return result
 }
 
-/**
- * Register all candidates for an election on-chain via CandidateRegistry.addCandidates.
- */
 export async function registerCandidatesOnChain(
   candidateRegistry: Contract,
   electionId: number,
@@ -291,13 +308,6 @@ export async function getCandidatesByElection(
   return result
 }
 
-// ── RBAC Role Management ───────────────────────────────────────────────────────
-
-/**
- * Well-known role identifiers for the RoleBasedAccessProxy logic contract.
- * All four roles are keccak256 of their string name — matching the Solidity
- * `bytes32 public constant X_ROLE = keccak256("X_ROLE")` declarations.
- */
 export const RBAC_ROLES: Record<string, string> = {
   DEFAULT_ADMIN_ROLE: keccak256Id('DEFAULT_ADMIN_ROLE'),
   REGISTRAR_ROLE:     keccak256Id('REGISTRAR_ROLE'),
@@ -305,9 +315,6 @@ export const RBAC_ROLES: Record<string, string> = {
   UPGRADER_ROLE:      keccak256Id('UPGRADER_ROLE'),
 }
 
-/**
- * Assign a role to an address via the RBAC proxy (delegates to RoleBasedAccessLogicV1.assignRole).
- */
 export async function assignRole(
   rbacProxy: Contract,
   role: string,
@@ -328,9 +335,6 @@ export async function assignRole(
   }
 }
 
-/**
- * Delete a role from an address via the RBAC proxy (delegates to RoleBasedAccessLogicV1.deleteRole).
- */
 export async function deleteRole(
   rbacProxy: Contract,
   role: string,

@@ -1,8 +1,3 @@
-// ── useElectionListViewModel ────────────────────────────────────────────────────
-// ViewModel for the ElectionsPage.
-// Orchestrates user input + service call + state management.
-// Exposes only clean, view-friendly properties to the UI layer.
-
 import { useState, useCallback } from 'react'
 import { useContracts } from '@/web3/useContracts'
 import { fetchElectionState } from '../services/elections.service'
@@ -12,17 +7,17 @@ import logger from '@/logger'
 const log = logger.withContext('useElectionListViewModel')
 
 export interface ElectionListViewModel {
-  /** Current value of the election ID input */
+  
   electionIdInput: string
-  /** Update the input value */
+  
   setElectionIdInput: (value: string) => void
-  /** Trigger load — calls the service */
+  
   load: () => Promise<void>
-  /** Fetched election, null if not loaded yet */
+  
   election: Election | null
-  /** True while the contract call is in flight */
+  
   isLoading: boolean
-  /** Error message string if the call failed, null otherwise */
+  
   error: string | null
 }
 
